@@ -1,40 +1,56 @@
-name: Deploy Catch-the-Gargoyle to GitHub Pages
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import fs from 'fs';
+import path from 'path';
+import { defineConfig } from 'vite';
 
-on:
-  push:
-    branches: ['main']
-  workflow_dispatch:
+function getBasePath(): string {
+  if (process.env.VITE_BASE_PATH) {
+    return process.env.VITE_BASE_PATH;
+  }
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REPOSITORY) {
+    const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+    if (repo && repo !== `${owner}.github.io`) {
+      return `/${repo}/`;
+    }
+  }
 
-concurrency:
-  group: 'pages'
-  cancel-in-progress: true
+  return '/';
+}
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - name: Build for GitHub Pages
-        env:
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
-        run: bun run build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+export default defineConfig(() => ({
+  base: getBasePath(),
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'copy-unbundled-src-assets',
+      apply: 'build',
+      closeBundle(error) {
+        if (error) {
+          return;
+        }
+        const distDir = path.resolve(__dirname, 'dist');
+        const srcAssets = path.resolve(__dirname, 'src/assets');
+        const distAssets = path.resolve(distDir, 'src/assets');
+        if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+          fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+        }
+      },
+    },
+  ],
+  optimizeDeps: {
+    include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+  },
+  resolve: {
+    dedupe: ['react', 'react-dom'],
+    alias: {
+      '@': path.resolve(__dirname, '.'),
+    },
+  },
+  server: {
+    hmr: process.env.DISABLE_HMR !== 'true',
+    watch: process.env.DISABLE_HMR === 'true' ? null : {},
+  },
+}));
