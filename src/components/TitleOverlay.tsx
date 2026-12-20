@@ -3,9 +3,16 @@ interface TitleOverlayProps {
   bestScore: number;
   onStart: (levelNumber: number) => void;
   onOpenCustom: () => void;
+  onOpenGuide: () => void;
 }
 
-export function TitleOverlay({ highestLevel, bestScore, onStart, onOpenCustom }: TitleOverlayProps) {
+export function TitleOverlay({
+  highestLevel,
+  bestScore,
+  onStart,
+  onOpenCustom,
+  onOpenGuide,
+}: TitleOverlayProps) {
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between px-4 py-6 sm:py-8">
       {/* Upper calm negative-space lockup over live rotating 3D courtyard */}
@@ -46,7 +53,7 @@ export function TitleOverlay({ highestLevel, bestScore, onStart, onOpenCustom }:
 
       {/* Lower CTA cluster keeping center 3D stone board unobstructed */}
       <div className="pointer-events-auto flex flex-col items-center gap-3 pb-1">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
           <button
             type="button"
             data-start="true"
@@ -54,7 +61,7 @@ export function TitleOverlay({ highestLevel, bestScore, onStart, onOpenCustom }:
               e.currentTarget.blur();
               onStart(highestLevel > 1 ? highestLevel : 1);
             }}
-            className="stone-cta cursor-pointer rounded-md px-9 py-3 font-display text-base font-bold tracking-[0.12em] uppercase sm:text-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffd069]"
+            className="stone-cta cursor-pointer rounded-md px-8 py-3 font-display text-base font-bold tracking-[0.12em] uppercase sm:px-9 sm:text-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffd069]"
           >
             {highestLevel > 1 ? `Play Level ${highestLevel}` : 'Play'}
           </button>
@@ -71,6 +78,17 @@ export function TitleOverlay({ highestLevel, bestScore, onStart, onOpenCustom }:
               Level 1
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenGuide();
+            }}
+            className="stone-button cursor-pointer rounded-md px-4 py-3 text-sm font-medium text-[#dfd8ca] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffd069]"
+          >
+            How to Play
+          </button>
 
           <button
             type="button"

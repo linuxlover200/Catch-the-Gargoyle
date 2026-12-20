@@ -17,7 +17,6 @@ const ARCHETYPES: GargoyleArchetype[] = [
   'sentinel',
   'skitter',
   'echowing',
-  'elder',
 ];
 
 const BOARD_SIZES: Array<5 | 6 | 7 | 8> = [5, 6, 7, 8];
@@ -42,6 +41,7 @@ type MechKey =
   | 'includeGates'
   | 'includeTrapDoors'
   | 'includeDominoes'
+  | 'includeSprings'
   | 'includePortals'
   | 'includeMoss'
   | 'includeCracked'
@@ -54,6 +54,7 @@ const MECHANISMS: Array<{ key: MechKey; label: string }> = [
   { key: 'includeGates', label: 'Gates & Levers' },
   { key: 'includeTrapDoors', label: 'Trap Doors' },
   { key: 'includeDominoes', label: 'Domino Chains' },
+  { key: 'includeSprings', label: 'Spring Launchers' },
   { key: 'includePortals', label: 'Portals' },
   { key: 'includeMoss', label: 'Wet Moss' },
   { key: 'includeCracked', label: 'Cracked Slabs' },
@@ -150,7 +151,7 @@ export function CustomLevelModal({
                 {opts.twinGargoyles ? 'Twin Gargoyles: On' : 'Twin Gargoyles: Off'}
               </button>
             </div>
-            <div className="mt-1.5 grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+            <div className="mt-1.5 grid grid-cols-4 gap-1.5">
               {ARCHETYPES.map((arch) => {
                 const active = opts.archetype === arch;
                 const shortName =
@@ -261,14 +262,17 @@ export function CustomLevelModal({
               Mechanisms
             </label>
             <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-              {MECHANISMS.map(({ key, label }) => {
+              {MECHANISMS.map(({ key, label }, idx) => {
                 const active = opts[key];
+                const spanFull = idx === MECHANISMS.length - 1 && MECHANISMS.length % 2 === 1;
                 return (
                   <button
                     key={key}
                     type="button"
                     onClick={() => toggle(key)}
-                    className={`cursor-pointer rounded-md px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    className={`cursor-pointer rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                      spanFull ? 'col-span-2 text-center' : 'text-left'
+                    } ${
                       active
                         ? 'border border-[#e6be72]/80 bg-[#e6be72]/16 text-[#f3dfb0]'
                         : 'stone-button text-[#9a9387]'

@@ -453,8 +453,8 @@ export function buildGargoyleRig(
     map: tex.carvedStoneMap,
     bumpMap: tex.carvedStoneBump,
     bumpScale: 0.03,
-    roughness: archetype === 'elder' ? 0.64 : 0.9,
-    metalness: archetype === 'elder' ? 0.2 : 0.03,
+    roughness: archetype === 'echowing' ? 0.78 : 0.9,
+    metalness: archetype === 'echowing' ? 0.08 : 0.03,
   });
 
   const trimStoneMat = new THREE.MeshStandardMaterial({
@@ -620,7 +620,7 @@ export function buildGargoyleRig(
   }
 
   // Swept curved tapered horns (distinct crest scale per archetype)
-  const hornLen = archetype === 'elder' ? 0.34 : archetype === 'echowing' ? 0.28 : 0.24;
+  const hornLen = archetype === 'echowing' ? 0.3 : 0.24;
   for (const side of [-1, 1] as const) {
     const horn = buildSculptedHorn(hornLen, side, clawMat);
     horn.position.set(side * 0.082, 0.095, -0.02);
@@ -748,9 +748,11 @@ export interface TrapRig {
   group: THREE.Group;
   jaws: THREE.Group[];
   runeRing: THREE.Mesh;
+  upperTier?: THREE.Group;
+  upperSeatY: number;
 }
 
-export function buildTrapRig(mats: StoneMaterialLibrary): TrapRig {
+export function buildTrapRig(mats: StoneMaterialLibrary, stacked = false): TrapRig {
   const group = new THREE.Group();
 
   // Smooth chamfered outer stone pit curbs + corner iron bolt bosses
@@ -838,7 +840,82 @@ export function buildTrapRig(mats: StoneMaterialLibrary): TrapRig {
     group.add(jaw);
   }
 
-  return { group, jaws, runeRing };
+  let upperTier: THREE.Group | undefined;
+  const upperSeatY = 1.32;
+
+  if (stacked) {
+    // 2-Layer Twin Gargoyle Trap: 4 tall corner support struts holding a second iron cage tier above the lower pit
+    const postGeo = new THREE.CylinderGeometry(0.032, 0.04, 1.24, 10);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const post = new THREE.Mesh(postGeo, mats.iron);
+        post.position.set(sx * 0.42, 0.66, sz * 0.42);
+        post.castShadow = true;
+        group.add(post);
+      }
+    }
+
+    upperTier = new THREE.Group();
+    upperTier.position.y = 1.26;
+
+    // Carved stone base platform for top-layer cage
+    const uBase = new THREE.Mesh(
+      new RoundedBoxGeometry(0.96, 0.1, 0.96, 3, 0.028),
+      mats.basalt
+    );
+    uBase.castShadow = true;
+    uBase.receiveShadow = true;
+    upperTier.add(uBase);
+
+    // Subtle warm runic holding ring inside top floor
+    const uFloor = new THREE.Mesh(
+      new THREE.TorusGeometry(0.28, 0.018, 10, 28),
+      mats.channelMat[0]
+    );
+    uFloor.rotation.x = Math.PI / 2;
+    uFloor.position.y = 0.06;
+    upperTier.add(uFloor);
+
+    // Open wrought-iron bars around all 4 sides of the top-layer cage (leaves gargoyle clearly visible!)
+    const uBarGeo = new THREE.CylinderGeometry(0.022, 0.024, 0.84, 8);
+    const barOffsets = [-0.36, -0.18, 0.18, 0.36];
+    for (const sx of [-1, 1]) {
+      const cornerBar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.032, 0.86, 10),
+        mats.iron
+      );
+      cornerBar.position.set(sx * 0.42, 0.46, 0.42);
+      upperTier.add(cornerBar);
+      const cornerBar2 = cornerBar.clone();
+      cornerBar2.position.z = -0.42;
+      upperTier.add(cornerBar2);
+    }
+    for (const off of barOffsets) {
+      for (const side of [-1, 1]) {
+        const bX = new THREE.Mesh(uBarGeo, mats.iron);
+        bX.position.set(off, 0.46, side * 0.42);
+        const bZ = new THREE.Mesh(uBarGeo, mats.iron);
+        bZ.position.set(side * 0.42, 0.46, off);
+        upperTier.add(bX, bZ);
+      }
+    }
+
+    // Carved chamfered stone cap crown + bronze spire finial
+    const roof = new THREE.Mesh(
+      new RoundedBoxGeometry(1.02, 0.11, 1.02, 3, 0.032),
+      mats.limestoneTrim
+    );
+    roof.position.y = 0.91;
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.24, 6), mats.bronze);
+    spire.position.y = 1.08;
+    upperTier.add(roof, spire);
+
+    group.add(upperTier);
+  }
+
+  return { group, jaws, runeRing, upperTier, upperSeatY };
 }
 
 export interface HedgeNeighbors {
@@ -1862,6 +1939,49 @@ export function buildCourtyardFoundation(
     }
   }
 
+  // Low carved Gothic outer parapet battlements (merlons + plinth coping) outside playable rim
+  const merlonGeo = carveStoneGeo(new RoundedBoxGeometry(0.42, 0.24, 0.14, 2, 0.025), 0.006, 8.8, 3.1);
+  const parapetCapGeo = new RoundedBoxGeometry(0.48, 0.055, 0.18, 2, 0.015);
+  const copingGeoX = new RoundedBoxGeometry(boardSpan - 0.96, 0.075, 0.12, 2, 0.018);
+  const copingGeoZ = new RoundedBoxGeometry(0.12, 0.075, boardSpan - 0.96, 2, 0.018);
+  const rimOff = boardSpan / 2 - 0.11;
+  for (const side of [-1, 1]) {
+    const railX = new THREE.Mesh(copingGeoX, mats.basalt);
+    railX.position.set(0, 0.018, side * rimOff);
+    railX.receiveShadow = true;
+    const railZ = new THREE.Mesh(copingGeoZ, mats.basalt);
+    railZ.position.set(side * rimOff, 0.018, 0);
+    railZ.receiveShadow = true;
+    group.add(railX, railZ);
+  }
+  const merlonCount = Math.max(2, size - 1);
+  for (let i = 0; i < merlonCount; i++) {
+    const u = merlonCount === 1 ? 0 : (i / (merlonCount - 1)) * 2 - 1;
+    const pos = u * (boardSpan / 2 - 0.98);
+    // Leave subtle low battlements all around without blocking board readability or corner braziers
+    for (const side of [-1, 1]) {
+      const mx = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
+      mx.position.set(pos, 0.11, side * rimOff);
+      mx.castShadow = true;
+      mx.receiveShadow = true;
+      const mxc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
+      mxc.position.set(pos, 0.245, side * rimOff);
+      mxc.receiveShadow = true;
+
+      const mz = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
+      mz.rotation.y = Math.PI / 2;
+      mz.position.set(side * rimOff, 0.11, pos);
+      mz.castShadow = true;
+      mz.receiveShadow = true;
+      const mzc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
+      mzc.rotation.y = Math.PI / 2;
+      mzc.position.set(side * rimOff, 0.245, pos);
+      mzc.receiveShadow = true;
+
+      group.add(mx, mxc, mz, mzc);
+    }
+  }
+
   // Smooth stepped mid plinth
   const mid = new THREE.Mesh(
     carveStoneGeo(new RoundedBoxGeometry(boardSpan - 0.4, 0.62, boardSpan - 0.4, 3, 0.06), 0.012, 3.2, 4.9),
@@ -1938,6 +2058,21 @@ export function buildCourtyardFoundation(
 
       brazier.add(pl, post, cap, bowl, flame);
       group.add(brazier);
+
+      // Subtle living moss tufts tucked at the outer brazier bases
+      const tuftGeo = new THREE.DodecahedronGeometry(0.11, 1);
+      for (let t = 0; t < 2; t++) {
+        const tuft = new THREE.Mesh(tuftGeo, t === 0 ? mats.hedge : mats.hedgeDark);
+        tuft.scale.set(1.3, 0.42, 0.95);
+        tuft.position.set(
+          sx * (half - 0.16 - t * 0.14),
+          0.015,
+          sz * (half - 0.04 - (1 - t) * 0.2)
+        );
+        tuft.rotation.y = sx * 0.7 + sz * 1.1 + t;
+        tuft.receiveShadow = true;
+        group.add(tuft);
+      }
     }
   }
 
@@ -2013,3 +2148,76 @@ export function buildTrapDoor(mats: StoneMaterialLibrary, period = 2): TrapDoorR
   return { group, leafL, leafR, glow, pips };
 }
 
+export interface SpringRig {
+  group: THREE.Group;
+  plate: THREE.Mesh;
+  coil: THREE.Mesh;
+}
+
+export function buildSpringLauncher(dir: Dir, mats: StoneMaterialLibrary): SpringRig {
+  const group = new THREE.Group();
+
+  // Carved recessed stone socket base
+  const base = new THREE.Mesh(
+    carveStoneGeo(new RoundedBoxGeometry(0.84, 0.08, 0.84, 3, 0.025), 0.006, 9.0, 2.2),
+    mats.basalt
+  );
+  base.position.y = 0.04;
+  base.receiveShadow = true;
+  base.castShadow = true;
+  group.add(base);
+
+  // Corner brass bolts securing the mechanism
+  const boltGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.04, 8);
+  for (const bx of [-0.31, 0.31]) {
+    for (const bz of [-0.31, 0.31]) {
+      const bolt = new THREE.Mesh(boltGeo, mats.bronze);
+      bolt.position.set(bx, 0.088, bz);
+      group.add(bolt);
+    }
+  }
+
+  // Coiled bronze compression spring helix
+  const coilPts: THREE.Vector3[] = [];
+  const turns = 3.2;
+  const segs = 36;
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const ang = t * Math.PI * 2 * turns;
+    coilPts.push(new THREE.Vector3(Math.cos(ang) * 0.19, 0.08 + t * 0.15, Math.sin(ang) * 0.19));
+  }
+  const coilCurve = new THREE.CatmullRomCurve3(coilPts);
+  const coil = new THREE.Mesh(new THREE.TubeGeometry(coilCurve, 44, 0.028, 8, false), mats.bronze);
+  coil.castShadow = true;
+  group.add(coil);
+
+  // Forged iron launch pad plate angled subtly toward launch direction
+  const plate = new THREE.Mesh(
+    new RoundedBoxGeometry(0.58, 0.055, 0.58, 3, 0.018),
+    mats.iron
+  );
+  plate.position.y = 0.24;
+  plate.castShadow = true;
+  plate.receiveShadow = true;
+
+  // Embedded amber/gold arrow chevron inlay showing launch direction (-Z local)
+  const stem = new THREE.Mesh(
+    new THREE.BoxGeometry(0.085, 0.02, 0.22),
+    mats.channelMat[0]
+  );
+  stem.position.set(0, 0.03, 0.05);
+  const headGeo = new THREE.ConeGeometry(0.13, 0.18, 3);
+  headGeo.rotateX(-Math.PI / 2);
+  headGeo.scale(1.0, 0.2, 1.0);
+  const head = new THREE.Mesh(headGeo, mats.channelMat[0]);
+  head.position.set(0, 0.034, -0.13);
+  plate.add(stem, head);
+
+  const dirPivot = new THREE.Group();
+  dirPivot.rotation.y = dirToYaw(dir);
+  plate.rotation.x = -0.12;
+  dirPivot.add(plate);
+  group.add(dirPivot);
+
+  return { group, plate, coil };
+}

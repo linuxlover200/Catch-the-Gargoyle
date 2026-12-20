@@ -134,7 +134,8 @@ test('procedural generator creates solvable levels across levels 1 to 16 with ra
   assert.equal(getArchetypeForLevel(2), 'sentinel');
   assert.equal(getArchetypeForLevel(3), 'skitter');
   assert.equal(getArchetypeForLevel(5), 'sentinel');
-  assert.equal(getArchetypeForLevel(8), 'elder');
+  assert.equal(getArchetypeForLevel(6), 'echowing');
+  assert.equal(getArchetypeForLevel(8), 'echowing');
 
   for (let lv = 1; lv <= 16; lv++) {
     const level = generateLevel(lv);
@@ -239,7 +240,7 @@ test('ejectable wall can be pushed off the board rim, emitting wallEject and cle
   assert.equal(applyPlayerAction(level, s1, { type: 'slideWall', wallIndex: 0, delta: 1 }), null);
 });
 
-test('sliding wall crushes gargoyle against a pillar and wins with crush reason', () => {
+test('sliding wall is blocked and cannot crush a gargoyle pinned against a bush/pillar', () => {
   const level = makeEmptyLevel(5);
   level.trap = { x: 0, z: 4 };
   level.gargoyleStart = { x: 2, z: 2 };
@@ -255,13 +256,7 @@ test('sliding wall crushes gargoyle against a pillar and wins with crush reason'
   });
   const s0 = createInitialState(level);
   const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
-  assert.ok(s1);
-  assert.equal(s1.status, 'won');
-  assert.equal(s1.primaryCaught, true);
-  assert.ok(
-    s1.lastEvent.some((ev) => ev.kind === 'caught' && ev.reason === 'crush'),
-    'expected crush catch event'
-  );
+  assert.equal(s1, null, 'wall must be blocked instead of crushing gargoyle');
 });
 
 test('sliding wall shoves gargoyle back one tile when space behind is open', () => {
@@ -368,27 +363,30 @@ test('twin gargoyles require both to be caught before winning the level', () => 
   assert.equal(s1.extraGargoyles?.[0].caught, false);
   assert.equal(s1.status, 'playing');
 
-  // Catch second gargoyle via wall crush -> if it didn't move away, verify crush logic directly
+  // Catch second gargoyle via wind vent into the same trap -> wins level!
   const level2 = makeEmptyLevel(6);
   level2.trap = { x: 1, z: 1 };
   level2.gargoyleStart = { x: 2, z: 1 };
-  level2.secondGargoyle = { archetype: 'sentinel', start: { x: 4, z: 4 } };
-  level2.tiles[4][5] = 'pillar';
-  level2.walls.push({
-    id: 'w0',
-    axis: 'x',
-    slots: [
-      { x: 3, z: 4 },
-      { x: 4, z: 4 },
-    ],
-    initialSlot: 0,
-  });
+  level2.secondGargoyle = { archetype: 'sentinel', start: { x: 3, z: 1 } };
+  level2.vents.push({ id: 'v0', pos: { x: 4, z: 1 }, dir: 3, power: 3, range: 4 });
   const t0 = createInitialState(level2);
   t0.primaryCaught = true;
-  const t1 = applyPlayerAction(level2, t0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  const t1 = applyPlayerAction(level2, t0, { type: 'fireVent', index: 0 });
   assert.ok(t1);
   assert.equal(t1.extraGargoyles?.[0].caught, true);
   assert.equal(t1.status, 'won');
+});
+
+test('echo-wing gargoyle darts 2 tiles straight toward a rung echo chime', () => {
+  const level = makeEmptyLevel(6);
+  level.archetype = 'echowing';
+  level.trap = { x: 0, z: 0 };
+  level.gargoyleStart = { x: 1, z: 3 };
+  level.chimes.push({ id: 'c0', pos: { x: 5, z: 3 } });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'ringChime', index: 0 });
+  assert.ok(s1);
+  assert.deepEqual(s1.gargoyle, { x: 3, z: 3 });
 });
 
 test('generateCustomLevel honors user parameters and returns a verified solvable level', () => {
@@ -420,3 +418,28 @@ test('generateCustomLevel honors user parameters and returns a verified solvable
   assert.equal(s.status, 'won');
 });
 
+test('spring launcher vaults gargoyle directly over a bush/hedge into the trap', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 1, z: 2 };
+  level.tiles[2][1] = 'trap';
+  level.tiles[2][2] = 'pillar'; // bush/hedge directly blocking straight path!
+  level.springs = [{ id: 'sp0', pos: { x: 3, z: 2 }, dir: 3, distance: 2 }];
+  level.gargoyleStart = { x: 3, z: 1 };
+  level.vents = [{ id: 'v0', pos: { x: 3, z: 0 }, dir: 2, power: 1, range: 3 }];
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.equal(s1.primaryCaught, true);
+  assert.ok(
+    s1.lastEvent.some(
+      (ev) =>
+        ev.kind === 'springLaunch' &&
+        ev.from.x === 3 &&
+        ev.from.z === 2 &&
+        ev.to.x === 1 &&
+        ev.to.z === 2
+    ),
+    'expected springLaunch event vaulting from (3,2) over hedge (2,2) into trap (1,2)'
+  );
+});

@@ -5,10 +5,11 @@ interface PauseModalProps {
   level: LevelDef;
   onResume: () => void;
   onRestart: () => void;
+  onOpenGuide: () => void;
   onTitle: () => void;
 }
 
-export function PauseModal({ level, onResume, onRestart, onTitle }: PauseModalProps) {
+export function PauseModal({ level, onResume, onRestart, onOpenGuide, onTitle }: PauseModalProps) {
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0f1217]/65 p-4">
       <div
@@ -34,6 +35,13 @@ export function PauseModal({ level, onResume, onRestart, onTitle }: PauseModalPr
             className="stone-cta cursor-pointer rounded-md px-4 py-2.5 text-sm font-bold tracking-wide"
           >
             Resume
+          </button>
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="stone-button cursor-pointer rounded-md px-4 py-2.5 text-sm font-medium text-[#e6be72]"
+          >
+            How to Play
           </button>
           <button
             type="button"

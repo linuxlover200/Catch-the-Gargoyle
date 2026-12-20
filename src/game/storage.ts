@@ -6,6 +6,8 @@ export interface SaveData {
   totalScore: number;
   streak: number;
   muted: boolean;
+  hasSeenIntro: boolean;
+  seenMechanisms: string[];
 }
 
 const DEFAULT_SAVE: SaveData = {
@@ -14,12 +16,14 @@ const DEFAULT_SAVE: SaveData = {
   totalScore: 0,
   streak: 0,
   muted: false,
+  hasSeenIntro: false,
+  seenMechanisms: [],
 };
 
 export function loadSave(): SaveData {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SAVE };
+    if (!raw) return { ...DEFAULT_SAVE, seenMechanisms: [] };
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     return {
       highestLevel: Math.max(1, Math.floor(Number(parsed.highestLevel) || 1)),
@@ -27,9 +31,13 @@ export function loadSave(): SaveData {
       totalScore: Math.max(0, Math.floor(Number(parsed.totalScore) || 0)),
       streak: Math.max(0, Math.floor(Number(parsed.streak) || 0)),
       muted: Boolean(parsed.muted),
+      hasSeenIntro: Boolean(parsed.hasSeenIntro),
+      seenMechanisms: Array.isArray(parsed.seenMechanisms)
+        ? parsed.seenMechanisms.filter((x): x is string => typeof x === 'string')
+        : [],
     };
   } catch {
-    return { ...DEFAULT_SAVE };
+    return { ...DEFAULT_SAVE, seenMechanisms: [] };
   }
 }
 

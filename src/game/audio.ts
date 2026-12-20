@@ -2,9 +2,13 @@
 export class StoneAudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private rainSource: AudioBufferSourceNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainWanted = false;
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.syncRainGain();
   }
 
   public isMuted(): boolean {
@@ -303,7 +307,134 @@ export class StoneAudioEngine {
     osc.stop(now + 0.15);
   }
 
+  public playSpringLaunch(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Coiled iron spring release + upward pitch sweep
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.28);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.34);
+
+    // Metallic snap
+    const snap = ctx.createOscillator();
+    snap.type = 'sawtooth';
+    snap.frequency.setValueAtTime(240, now);
+    snap.frequency.exponentialRampToValueAtTime(75, now + 0.07);
+    const sf = ctx.createBiquadFilter();
+    sf.type = 'bandpass';
+    sf.frequency.value = 540;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.14, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    snap.connect(sf).connect(sg).connect(ctx.destination);
+    snap.start(now);
+    snap.stop(now + 0.1);
+  }
+
+  public playHedgeRustle(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.makeNoiseBuffer(ctx, 0.22);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1450 + Math.random() * 500, now);
+    filter.frequency.exponentialRampToValueAtTime(720, now + 0.2);
+    filter.Q.value = 1.4;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+    noise.connect(filter).connect(gain).connect(ctx.destination);
+    noise.start(now);
+  }
+
+  public playThunder(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.makeNoiseBuffer(ctx, 2.2);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(160, now);
+    filter.frequency.exponentialRampToValueAtTime(52, now + 2.0);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 2.15);
+    noise.connect(filter).connect(gain).connect(ctx.destination);
+    noise.start(now);
+  }
+
+  public setRainAmbience(active: boolean): void {
+    this.rainWanted = active;
+    if (active && !this.muted && this.ctx && this.ctx.state === 'running' && !this.rainSource) {
+      this.startRainBed();
+    }
+    this.syncRainGain();
+  }
+
+  private startRainBed(): void {
+    if (!this.ctx || this.rainSource) return;
+    const ctx = this.ctx;
+    const buf = this.makeNoiseBuffer(ctx, 2.5);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1100;
+    filter.Q.value = 0.55;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0;
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start();
+    this.rainSource = src;
+    this.rainGain = gain;
+  }
+
+  private syncRainGain(): void {
+    if (!this.ctx) return;
+    if (this.rainWanted && !this.muted) {
+      if (!this.rainSource && this.ctx.state === 'running') {
+        this.startRainBed();
+      }
+      if (this.rainGain) {
+        const now = this.ctx.currentTime;
+        this.rainGain.gain.cancelScheduledValues(now);
+        this.rainGain.gain.setTargetAtTime(0.036, now, 0.35);
+      }
+    } else if (this.rainGain) {
+      const now = this.ctx.currentTime;
+      this.rainGain.gain.cancelScheduledValues(now);
+      this.rainGain.gain.setTargetAtTime(0.0, now, 0.25);
+    }
+  }
+
   public dispose(): void {
+    if (this.rainSource) {
+      try {
+        this.rainSource.stop();
+      } catch {
+        // ignore
+      }
+      this.rainSource = null;
+    }
+    this.rainGain = null;
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

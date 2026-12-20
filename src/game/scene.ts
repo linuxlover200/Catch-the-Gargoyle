@@ -15,6 +15,7 @@ import {
   buildPlate,
   buildPortalArch,
   buildSlidingWall,
+  buildSpringLauncher,
   buildTrapDoor,
   buildTrapRig,
   buildTurnstile,
@@ -23,6 +24,7 @@ import {
   createStoneMaterials,
   dirToYaw,
   type GargoyleRig,
+  type SpringRig,
   type StoneMaterialLibrary,
   type TrapDoorRig,
   type TrapRig,
@@ -119,6 +121,9 @@ export class CatchTheGargoyleScene {
   private secondGargoyleRig: GargoyleRig | null = null;
   private trapRig: TrapRig | null = null;
   private trapDoorRigs: TrapDoorRig[] = [];
+  private springRigs: SpringRig[] = [];
+  private springLaunchAnim: number[] = [];
+  private tetherGroup: THREE.Group | null = null;
   private floorMeshes: THREE.Mesh[] = [];
   private wallMeshes: THREE.Group[] = [];
   private turnstileMeshes: THREE.Group[] = [];
@@ -145,13 +150,18 @@ export class CatchTheGargoyleScene {
   private particleMesh: THREE.InstancedMesh;
   private particleCursor = 0;
 
-  // Atmosphere weather systems (rain, drifting dust motes, rising brazier embers)
+  // Atmosphere weather systems (rain, drifting dust motes, rising brazier embers, courtyard mist, thunder)
+  private hemiLight: THREE.HemisphereLight;
+  private nextThunderAt = 12;
+  private thunderFlash = 0;
   private ambientDotTex: THREE.CanvasTexture | null = null;
   private rainLines: THREE.LineSegments | null = null;
   private rainSeeds: Float32Array | null = null;
   private rainActive = false;
   private dustPoints: THREE.Points | null = null;
   private dustPhases: Float32Array | null = null;
+  private mistPoints: THREE.Points | null = null;
+  private mistPhases: Float32Array | null = null;
   private emberPoints: THREE.Points | null = null;
   private emberLife: Float32Array | null = null;
   private emberCornerIdx: Uint8Array | null = null;
@@ -170,15 +180,18 @@ export class CatchTheGargoyleScene {
   private gargoyleVisualPos = new THREE.Vector3();
   private gargoyleHopProgress = 1;
   private gargoyleHopPath: THREE.Vector3[] = [];
+  private gargoyleHopIsSpring = false;
   private gargoyleSquash = 1;
   private secondGargoyleVisualPos = new THREE.Vector3();
   private secondGargoyleHopProgress = 1;
   private secondGargoyleHopPath: THREE.Vector3[] = [];
+  private secondGargoyleHopIsSpring = false;
   private secondGargoyleSquash = 1;
   private trapClosedTarget = 0;
   private trapClosedCurrent = 0;
   private pendingTrapSnap = false;
   private pendingTrapPos: GridPos | null = null;
+  private upperCageOccupant: 0 | 1 | -1 = -1;
   private victoryFocusActive = false;
   private ejectingWalls: Map<number, { dir: Dir; age: number; startPos: THREE.Vector3 }> = new Map();
   private resizeObserver: ResizeObserver;
@@ -238,8 +251,8 @@ export class CatchTheGargoyleScene {
     pmrem.dispose();
 
     // Lighting rig: warm overcast twilight amber key + cool quarry fill + crisp rim
-    const hemi = new THREE.HemisphereLight(0x88a2c4, 0x302921, 0.68);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x88a2c4, 0x302921, 0.68);
+    this.scene.add(this.hemiLight);
 
     const key = new THREE.DirectionalLight(0xffd7a3, 1.75);
     key.position.set(6.5, 11.5, 5.5);
@@ -476,6 +489,33 @@ export class CatchTheGargoyleScene {
     this.emberPoints = new THREE.Points(eGeo, eMat);
     this.emberPoints.frustumCulled = false;
     this.scene.add(this.emberPoints);
+
+    // 4. Soft low-lying drifting courtyard mist wisps around the parapet drop-off
+    const mistCount = this.isSoftwareGl ? 18 : 38;
+    const mPos = new Float32Array(mistCount * 3);
+    this.mistPhases = new Float32Array(mistCount * 2);
+    for (let i = 0; i < mistCount; i++) {
+      const ang = (i / mistCount) * Math.PI * 2 + Math.random() * 0.3;
+      const rad = 4.4 + Math.random() * 4.8;
+      mPos[i * 3] = Math.cos(ang) * rad;
+      mPos[i * 3 + 1] = -1.6 + Math.random() * 1.95;
+      mPos[i * 3 + 2] = Math.sin(ang) * rad;
+      this.mistPhases[i * 2] = ang;
+      this.mistPhases[i * 2 + 1] = rad;
+    }
+    const mGeo = new THREE.BufferGeometry();
+    mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
+    const mMat = new THREE.PointsMaterial({
+      map: this.ambientDotTex,
+      color: 0x7b92ad,
+      size: this.isSoftwareGl ? 9.5 : 13.0,
+      transparent: true,
+      opacity: 0.068,
+      depthWrite: false,
+    });
+    this.mistPoints = new THREE.Points(mGeo, mMat);
+    this.mistPoints.frustumCulled = false;
+    this.scene.add(this.mistPoints);
   }
 
   public start(): void {
@@ -525,6 +565,7 @@ export class CatchTheGargoyleScene {
   public setTitleMode(titleMode: boolean): void {
     this.isTitleMode = titleMode;
     this.controls.enabled = !titleMode;
+    this.audio.setRainAmbience(this.rainActive && !titleMode);
     if (!titleMode && this.level) {
       this.frameBoardForViewport(this.level.size);
     }
@@ -606,6 +647,16 @@ export class CatchTheGargoyleScene {
     this.floorMeshes = [];
     this.wallMeshes = [];
     this.trapDoorRigs = [];
+    this.springRigs = [];
+    this.springLaunchAnim = [];
+    if (this.tetherGroup) {
+      this.tetherGroup.traverse((obj) => {
+        if ((obj as THREE.Line).geometry) (obj as THREE.Line).geometry.dispose();
+        const mat = (obj as THREE.Line).material;
+        if (mat && !Array.isArray(mat)) mat.dispose();
+      });
+      this.tetherGroup = null;
+    }
     this.turnstileMeshes = [];
     this.turnstileAngles = [];
     this.gateBlades = [];
@@ -620,10 +671,20 @@ export class CatchTheGargoyleScene {
     this.trapClosedCurrent = this.trapClosedTarget;
     this.pendingTrapSnap = false;
     this.pendingTrapPos = null;
+    this.upperCageOccupant = -1;
+    if (level.secondGargoyle) {
+      if (state.primaryCaught && !state.extraGargoyles?.[0]?.caught) {
+        this.upperCageOccupant = 0;
+      } else if (!state.primaryCaught && state.extraGargoyles?.[0]?.caught) {
+        this.upperCageOccupant = 1;
+      }
+    }
     this.victoryFocusActive = false;
     this.activeWallDrag = null;
+    this.gargoyleHopIsSpring = false;
     this.secondGargoyleHopProgress = 1;
     this.secondGargoyleHopPath = [];
+    this.secondGargoyleHopIsSpring = false;
     this.ejectingWalls.clear();
     this.baseTarget.set(0, 0.25, 0);
 
@@ -631,6 +692,9 @@ export class CatchTheGargoyleScene {
     // Stormy rain arrives dynamically on dramatic levels (Lv 2, 4, 5, 7, 8, ...)
     this.rainActive = level.levelNumber % 2 === 0 || level.levelNumber === 5 || level.levelNumber >= 8;
     if (this.rainLines) this.rainLines.visible = this.rainActive;
+    this.audio.setRainAmbience(this.rainActive && !this.isTitleMode);
+    this.nextThunderAt = this.elapsed + 12 + Math.random() * 8;
+    this.thunderFlash = 0;
     const halfB = S / 2 + 0.16;
     this.emberCorners = [
       new THREE.Vector3(-halfB, 0.85, -halfB),
@@ -674,7 +738,7 @@ export class CatchTheGargoyleScene {
           hedge.position.set(wp.x, 0, wp.z);
           this.boardRoot.add(hedge);
         } else if (kind === 'trap') {
-          this.trapRig = buildTrapRig(this.mats);
+          this.trapRig = buildTrapRig(this.mats, Boolean(level.secondGargoyle));
           this.trapRig.group.position.set(wp.x, 0, wp.z);
           this.boardRoot.add(this.trapRig.group);
         } else if (kind === 'decoy') {
@@ -969,6 +1033,113 @@ export class CatchTheGargoyleScene {
       });
     }
 
+    // 10c. Spring Launchers (bronze coil pads that vault gargoyles over hedges & walls)
+    if (level.springs) {
+      const landGeo = new THREE.RingGeometry(0.18, 0.26, 20);
+      landGeo.rotateX(-Math.PI / 2);
+      level.springs.forEach((sp) => {
+        const rig = buildSpringLauncher(sp.dir, this.mats);
+        const wp = this.gridToWorld(S, sp.pos, 0);
+        rig.group.position.set(wp.x, 0, wp.z);
+        this.boardRoot.add(rig.group);
+        this.springRigs.push(rig);
+        this.springLaunchAnim.push(0);
+
+        // Subtle landing target marker & parabolic arc showing where the spring vaults
+        const d = DIR_DELTAS[sp.dir];
+        const land = { x: sp.pos.x + d.x * sp.distance, z: sp.pos.z + d.z * sp.distance };
+        if (land.x >= 0 && land.z >= 0 && land.x < S && land.z < S) {
+          const lp = this.gridToWorld(S, land, 0.022);
+          const ring = new THREE.Mesh(landGeo, this.mats.channelMat[0]);
+          ring.position.copy(lp);
+          this.boardRoot.add(ring);
+        }
+      });
+    }
+
+    // 10d. Colored inlaid rune tether strips linking levers/plates -> gates, plus arched golden domino arcs
+    const tethers = new THREE.Group();
+    const channelHex: [number, number] = [0xe6a84c, 0x56b9a0];
+    const addFloorSegment = (
+      x1: number,
+      z1: number,
+      x2: number,
+      z2: number,
+      mat: THREE.MeshBasicMaterial
+    ) => {
+      const len = Math.hypot(x2 - x1, z2 - z1);
+      if (len < 0.01) return;
+      const horiz = Math.abs(x2 - x1) >= Math.abs(z2 - z1);
+      const geo = new THREE.BoxGeometry(horiz ? len + 0.055 : 0.055, 0.014, horiz ? 0.055 : len + 0.055);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set((x1 + x2) * 0.5, 0.012, (z1 + z2) * 0.5);
+      tethers.add(mesh);
+    };
+    const addFloorConduit = (from: GridPos, to: GridPos, colorHex: number) => {
+      const a = this.gridToWorld(S, from, 0.012);
+      const b = this.gridToWorld(S, to, 0.012);
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.58,
+      });
+      addFloorSegment(a.x, a.z, b.x, a.z, mat);
+      addFloorSegment(b.x, a.z, b.x, b.z, mat);
+    };
+    const addDominoArc = (from: GridPos, to: GridPos) => {
+      const a = this.gridToWorld(S, from, 0.14);
+      const b = this.gridToWorld(S, to, 0.24);
+      const ctrl = new THREE.Vector3(
+        (a.x + b.x) * 0.5,
+        Math.max(0.76, a.distanceTo(b) * 0.3),
+        (a.z + b.z) * 0.5
+      );
+      const curve = new THREE.QuadraticBezierCurve3(a, ctrl, b);
+      const geo = new THREE.TubeGeometry(curve, 22, 0.019, 6, false);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffd06e,
+        transparent: true,
+        opacity: 0.72,
+      });
+      tethers.add(new THREE.Mesh(geo, mat));
+    };
+    for (const lv of level.levers) {
+      for (const gt of level.gates) {
+        if (gt.channel === lv.channel) addFloorConduit(lv.pos, gt.pos, channelHex[lv.channel]);
+      }
+      if (lv.triggers) {
+        for (const link of lv.triggers) {
+          const target =
+            link.type === 'fireVent'
+              ? level.vents[link.index]?.pos
+              : link.type === 'ringChime'
+                ? level.chimes[link.index]?.pos
+                : level.turnstiles[link.index]?.pos;
+          if (target) addDominoArc(lv.pos, target);
+        }
+      }
+    }
+    for (const pl of level.plates) {
+      for (const gt of level.gates) {
+        if (gt.channel === pl.channel) addFloorConduit(pl.pos, gt.pos, channelHex[pl.channel]);
+      }
+      if (pl.triggers) {
+        for (const link of pl.triggers) {
+          const target =
+            link.type === 'fireVent'
+              ? level.vents[link.index]?.pos
+              : link.type === 'ringChime'
+                ? level.chimes[link.index]?.pos
+                : level.turnstiles[link.index]?.pos;
+          if (target) addDominoArc(pl.pos, target);
+        }
+      }
+    }
+    if (tethers.children.length > 0) {
+      this.tetherGroup = tethers;
+      this.boardRoot.add(tethers);
+    }
+
     // 11. Sculpted Stone Gargoyle Hero (plus optional second gargoyle!)
     this.gargoyleRig = buildGargoyleRig(level.archetype, this.mats, this.textures);
     const gPos = this.gridToWorld(S, state.gargoyle, 0);
@@ -1078,6 +1249,27 @@ export class CatchTheGargoyleScene {
           this.spawnBurst(wp, 0xf2bc5a, 10, 2.2);
           break;
         }
+        case 'springLaunch': {
+          this.audio.playSpringLaunch();
+          if (this.springLaunchAnim[ev.index] !== undefined) {
+            this.springLaunchAnim[ev.index] = 1.0;
+          }
+          if (ev.gargoyleIdx === 1) {
+            this.secondGargoyleHopIsSpring = true;
+          } else {
+            this.gargoyleHopIsSpring = true;
+          }
+          const wp = this.gridToWorld(S, ev.pos, 0.22);
+          this.spawnBurst(wp, 0xd9a74f, 12, 2.5);
+          this.trauma = Math.min(1, this.trauma + 0.25);
+          break;
+        }
+        case 'hedgeRustle': {
+          this.audio.playHedgeRustle();
+          const wp = this.gridToWorld(S, ev.pos, 0.48);
+          this.spawnBurst(wp, 0x5ca055, 4, 1.15);
+          break;
+        }
         case 'trapDoorToggle': {
           this.audio.playTrapDoorSnap();
           break;
@@ -1114,18 +1306,10 @@ export class CatchTheGargoyleScene {
           break;
         }
         case 'caught': {
-          if (ev.reason === 'crush') {
-            this.audio.playCrushCatch();
-            const wp = this.gridToWorld(S, ev.pos, 0.35);
-            this.spawnBurst(wp, 0xa8a298, 28, 3.6);
-            this.spawnBurst(wp, 0xf2a944, 14, 2.6);
-            this.trauma = Math.min(1, this.trauma + 0.95);
-          } else {
-            const wp = this.gridToWorld(S, ev.pos, 0.25);
-            this.spawnBurst(wp, 0xf2a944, 18, 2.8);
-          }
-          // Only trigger full trap-snap victory focus when ALL gargoyles on the board are caught!
+          const wp = this.gridToWorld(S, ev.pos, 0.25);
+          this.spawnBurst(wp, 0xf2a944, 18, 2.8);
           if (this.state?.status === 'won') {
+            // Both (or sole) gargoyles are caught -> slam lower trap jaws shut!
             const hadHop = this.gargoyleHopProgress < 0.95 && this.gargoyleHopPath.length >= 2;
             this.pendingTrapPos = ev.pos;
             this.victoryFocusActive = true;
@@ -1134,6 +1318,15 @@ export class CatchTheGargoyleScene {
             } else {
               this.triggerTrapSnap(ev.pos);
             }
+          } else if (this.level.secondGargoyle && this.upperCageOccupant === -1) {
+            // First of two gargoyles caught -> transport it smoothly into the top cage tier!
+            this.upperCageOccupant = ev.gargoyleIdx === 1 ? 1 : 0;
+            this.audio.playBellChime();
+            this.audio.playLeverClick();
+            const trapWp = this.gridToWorld(S, this.level.trap, this.trapRig?.upperSeatY ?? 1.32);
+            this.spawnBurst(wp, 0xf7d57e, 16, 3.0);
+            this.spawnBurst(trapWp, 0xffdf85, 22, 2.6);
+            this.trauma = Math.min(1, this.trauma + 0.42);
           }
           break;
         }
@@ -1390,6 +1583,7 @@ export class CatchTheGargoyleScene {
     if (this.level && !this.isTitleMode) {
       this.frameBoardForViewport(this.level.size);
     }
+    this.renderer.render(this.scene, this.camera);
   }
 
   private afterDraw(cb: () => void): void {
@@ -1616,6 +1810,20 @@ export class CatchTheGargoyleScene {
         });
       }
 
+      // Spring Launcher coil snap recoil
+      this.springRigs.forEach((rig, i) => {
+        const a = this.springLaunchAnim[i] ?? 0;
+        if (a > 0.005) {
+          this.springLaunchAnim[i] = Math.max(0, a - dt * 2.8);
+          const bounce = Math.sin((1 - a) * Math.PI * 3.5) * a;
+          rig.plate.position.y = 0.24 + bounce * 0.24;
+          rig.coil.scale.y = Math.max(0.45, 1 + bounce * 0.95);
+        } else {
+          rig.plate.position.y = THREE.MathUtils.damp(rig.plate.position.y, 0.24, 14, dt);
+          rig.coil.scale.y = THREE.MathUtils.damp(rig.coil.scale.y, 1, 14, dt);
+        }
+      });
+
       // Chime bell swing
       this.chimeBells.forEach((bell, i) => {
         const amp = this.chimeSwing[i] ?? 0;
@@ -1664,7 +1872,30 @@ export class CatchTheGargoyleScene {
 
       // Gargoyle hopping animation & lively idle breathing
       if (this.gargoyleRig) {
-        if (this.gargoyleHopProgress < 1 && this.gargoyleHopPath.length >= 2) {
+        const primaryInTopCage = this.upperCageOccupant === 0;
+        if (primaryInTopCage) {
+          const upperPos = this.gridToWorld(S, this.level.trap, this.trapRig?.upperSeatY ?? 1.32);
+          this.gargoyleHopProgress = 1;
+          this.gargoyleRig.group.position.x = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.x,
+            upperPos.x,
+            7,
+            dt
+          );
+          this.gargoyleRig.group.position.y = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.y,
+            upperPos.y,
+            6.5,
+            dt
+          );
+          this.gargoyleRig.group.position.z = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.z,
+            upperPos.z,
+            7,
+            dt
+          );
+          this.gargoyleRig.chevron.visible = false;
+        } else if (this.gargoyleHopProgress < 1 && this.gargoyleHopPath.length >= 2) {
           this.gargoyleHopProgress = Math.min(1, this.gargoyleHopProgress + dt * 3.8);
           const segCount = this.gargoyleHopPath.length - 1;
           const scaled = this.gargoyleHopProgress * segCount;
@@ -1673,14 +1904,16 @@ export class CatchTheGargoyleScene {
           const from = this.gargoyleHopPath[idx];
           const to = this.gargoyleHopPath[idx + 1];
           this.gargoyleVisualPos.lerpVectors(from, to, localT);
-          const hopY = Math.sin(localT * Math.PI) * 0.55;
+          const arcH = this.gargoyleHopIsSpring ? 1.48 : 0.55;
+          const hopY = Math.sin(localT * Math.PI) * arcH;
           this.gargoyleRig.group.position.set(
             this.gargoyleVisualPos.x,
             hopY,
             this.gargoyleVisualPos.z
           );
           if (this.gargoyleHopProgress >= 1) {
-            this.gargoyleSquash = 0.82;
+            this.gargoyleSquash = this.gargoyleHopIsSpring ? 0.7 : 0.82;
+            this.gargoyleHopIsSpring = false;
             if (this.pendingTrapSnap && this.pendingTrapPos) {
               this.triggerTrapSnap(this.pendingTrapPos);
             }
@@ -1717,7 +1950,7 @@ export class CatchTheGargoyleScene {
         );
         const nextDir = predictGargoyleNextDir(this.level, this.state);
         this.gargoyleRig.chevron.visible =
-          !this.isTitleMode && this.state.status === 'playing' && nextDir !== null;
+          !primaryInTopCage && !this.isTitleMode && this.state.status === 'playing' && nextDir !== null;
         if (nextDir !== null) {
           this.gargoyleRig.chevron.rotation.y =
             dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
@@ -1732,26 +1965,27 @@ export class CatchTheGargoyleScene {
           1 / Math.sqrt(this.gargoyleSquash)
         );
         const isTrapped =
-          (this.state.status === 'won' && !this.pendingTrapSnap) || Boolean(this.state.primaryCaught);
+          primaryInTopCage ||
+          (this.state.status === 'won' && !this.pendingTrapSnap) ||
+          Boolean(this.state.primaryCaught);
         const flap =
           this.gargoyleHopProgress < 1
             ? Math.sin(this.elapsed * 24) * 0.5
             : isTrapped
-              ? Math.sin(this.elapsed * 16) * 0.28
+              ? Math.sin(this.elapsed * 16) * 0.24
               : Math.sin(this.elapsed * 1.9) * 0.07;
         this.gargoyleRig.wingL.rotation.z = -0.25 - flap;
         this.gargoyleRig.wingR.rotation.z = 0.25 + flap;
         this.gargoyleRig.head.rotation.y = isTrapped
-          ? Math.sin(this.elapsed * 9.5) * 0.42
+          ? Math.sin(this.elapsed * 8.5) * 0.38
           : Math.sin(this.elapsed * 1.4) * 0.14;
         if (isTrapped) {
-          this.gargoyleRig.body.rotation.y = Math.sin(this.elapsed * 14) * 0.09;
+          this.gargoyleRig.body.rotation.y = Math.sin(this.elapsed * 12) * 0.08;
         } else {
           this.gargoyleRig.body.rotation.y = 0;
         }
-        // Hide caught primary if caught early while secondary is still active
-        const primaryDoneEarly = Boolean(this.state.primaryCaught) && this.state.status === 'playing';
-        const targetSc = primaryDoneEarly ? 0.001 : 1.0;
+        // Keep top-cage gargoyle visible inside the upper iron bars; scale down slightly to fit snugly
+        const targetSc = primaryInTopCage ? 0.72 : 1.0;
         this.gargoyleRig.group.scale.setScalar(
           THREE.MathUtils.damp(this.gargoyleRig.group.scale.x, targetSc, 8, dt)
         );
@@ -1760,7 +1994,30 @@ export class CatchTheGargoyleScene {
       // Secondary Gargoyle animation (on multi-gargoyle levels!)
       if (this.secondGargoyleRig && this.state.extraGargoyles && this.state.extraGargoyles[0]) {
         const ex = this.state.extraGargoyles[0];
-        if (this.secondGargoyleHopProgress < 1 && this.secondGargoyleHopPath.length >= 2) {
+        const secondaryInTopCage = this.upperCageOccupant === 1;
+        if (secondaryInTopCage) {
+          const upperPos = this.gridToWorld(S, this.level.trap, this.trapRig?.upperSeatY ?? 1.32);
+          this.secondGargoyleHopProgress = 1;
+          this.secondGargoyleRig.group.position.x = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.x,
+            upperPos.x,
+            7,
+            dt
+          );
+          this.secondGargoyleRig.group.position.y = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.y,
+            upperPos.y,
+            6.5,
+            dt
+          );
+          this.secondGargoyleRig.group.position.z = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.z,
+            upperPos.z,
+            7,
+            dt
+          );
+          this.secondGargoyleRig.chevron.visible = false;
+        } else if (this.secondGargoyleHopProgress < 1 && this.secondGargoyleHopPath.length >= 2) {
           this.secondGargoyleHopProgress = Math.min(1, this.secondGargoyleHopProgress + dt * 3.8);
           const segCount = this.secondGargoyleHopPath.length - 1;
           const scaled = this.secondGargoyleHopProgress * segCount;
@@ -1773,10 +2030,13 @@ export class CatchTheGargoyleScene {
           );
           this.secondGargoyleRig.group.position.set(
             this.secondGargoyleVisualPos.x,
-            Math.sin(localT * Math.PI) * 0.55,
+            Math.sin(localT * Math.PI) * (this.secondGargoyleHopIsSpring ? 1.48 : 0.55),
             this.secondGargoyleVisualPos.z
           );
-          if (this.secondGargoyleHopProgress >= 1) this.secondGargoyleSquash = 0.82;
+          if (this.secondGargoyleHopProgress >= 1) {
+            this.secondGargoyleSquash = this.secondGargoyleHopIsSpring ? 0.7 : 0.82;
+            this.secondGargoyleHopIsSpring = false;
+          }
         } else {
           const t2 = this.gridToWorld(S, ex.pos, 0);
           this.secondGargoyleRig.group.position.x = THREE.MathUtils.damp(
@@ -1806,7 +2066,7 @@ export class CatchTheGargoyleScene {
         );
         const nd2 = predictGargoyleNextDir(this.level, this.state, 1);
         this.secondGargoyleRig.chevron.visible =
-          !this.isTitleMode && this.state.status === 'playing' && !ex.caught && nd2 !== null;
+          !secondaryInTopCage && !this.isTitleMode && this.state.status === 'playing' && !ex.caught && nd2 !== null;
         if (nd2 !== null) {
           this.secondGargoyleRig.chevron.rotation.y =
             dirToYaw(nd2) - this.secondGargoyleRig.group.rotation.y;
@@ -1818,7 +2078,19 @@ export class CatchTheGargoyleScene {
           this.secondGargoyleSquash * b2,
           1 / Math.sqrt(this.secondGargoyleSquash)
         );
-        const sSc = ex.caught && this.state.status === 'playing' ? 0.001 : 1.0;
+        const sTrapped = secondaryInTopCage || (this.state.status === 'won' && ex.caught);
+        const sFlap =
+          this.secondGargoyleHopProgress < 1
+            ? Math.sin(this.elapsed * 24) * 0.5
+            : sTrapped
+              ? Math.sin(this.elapsed * 15 + 0.8) * 0.24
+              : Math.sin(this.elapsed * 2.1) * 0.07;
+        this.secondGargoyleRig.wingL.rotation.z = -0.25 - sFlap;
+        this.secondGargoyleRig.wingR.rotation.z = 0.25 + sFlap;
+        this.secondGargoyleRig.head.rotation.y = sTrapped
+          ? Math.sin(this.elapsed * 8.2 + 1) * 0.36
+          : Math.sin(this.elapsed * 1.6 + 0.5) * 0.14;
+        const sSc = secondaryInTopCage ? 0.72 : 1.0;
         this.secondGargoyleRig.group.scale.setScalar(
           THREE.MathUtils.damp(this.secondGargoyleRig.group.scale.x, sSc, 8, dt)
         );
@@ -1878,6 +2150,36 @@ export class CatchTheGargoyleScene {
       eAttr.needsUpdate = true;
     }
 
+    if (this.mistPoints && this.mistPhases) {
+      const mAttr = this.mistPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = mAttr.array as Float32Array;
+      const count = arr.length / 3;
+      for (let i = 0; i < count; i++) {
+        this.mistPhases[i * 2] += dt * (0.045 + (i % 3) * 0.015);
+        const ang = this.mistPhases[i * 2];
+        const rad = this.mistPhases[i * 2 + 1];
+        arr[i * 3] = Math.cos(ang) * rad;
+        arr[i * 3 + 2] = Math.sin(ang) * rad;
+      }
+      mAttr.needsUpdate = true;
+    }
+
+    // Subtle distant thunder flashes on rainy active levels
+    if (this.rainActive && !this.isTitleMode) {
+      if (this.elapsed >= this.nextThunderAt) {
+        this.thunderFlash = 0.85;
+        this.nextThunderAt = this.elapsed + 14 + Math.random() * 9;
+        this.audio.playThunder();
+      }
+    }
+    if (this.thunderFlash > 0.005) {
+      this.thunderFlash = Math.max(0, this.thunderFlash - dt * 1.9);
+      const pulse = this.thunderFlash > 0.62 ? 1.0 : this.thunderFlash * 0.72;
+      this.hemiLight.intensity = 0.68 + pulse * 0.78;
+    } else {
+      this.hemiLight.intensity = 0.68;
+    }
+
     // 4. Pooled particle ring buffer update
     let anyActive = false;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -1928,6 +2230,16 @@ export class CatchTheGargoyleScene {
     (this.dustPoints?.material as THREE.Material | undefined)?.dispose();
     this.emberPoints?.geometry.dispose();
     (this.emberPoints?.material as THREE.Material | undefined)?.dispose();
+    this.mistPoints?.geometry.dispose();
+    (this.mistPoints?.material as THREE.Material | undefined)?.dispose();
+    if (this.tetherGroup) {
+      this.tetherGroup.traverse((obj) => {
+        if ((obj as THREE.Line).geometry) (obj as THREE.Line).geometry.dispose();
+        const mat = (obj as THREE.Line).material;
+        if (mat && !Array.isArray(mat)) mat.dispose();
+      });
+      this.tetherGroup = null;
+    }
     this.mats.dispose();
     this.textures.dispose();
     this.audio.dispose();

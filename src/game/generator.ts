@@ -15,6 +15,7 @@ import {
   type PortalPairDef,
   type SecondaryGargoyleDef,
   type SlidingWallDef,
+  type SpringDef,
   type TileKind,
   type TrapDoorDef,
   type TurnstileDef,
@@ -36,6 +37,7 @@ export interface CustomLevelOptions {
   includeTurnstiles: boolean;
   includeVents: boolean;
   includeChimes: boolean;
+  includeSprings: boolean;
   includeMoss: boolean;
   includeCracked: boolean;
   includeDecoy: boolean;
@@ -56,6 +58,7 @@ export const DEFAULT_CUSTOM_OPTIONS: CustomLevelOptions = {
   includeTurnstiles: true,
   includeVents: true,
   includeChimes: true,
+  includeSprings: true,
   includeMoss: false,
   includeCracked: false,
   includeDecoy: false,
@@ -104,8 +107,7 @@ export function getArchetypeForLevel(levelNumber: number): GargoyleArchetype {
   if (levelNumber === 5) return 'sentinel';
   if (levelNumber === 6) return 'echowing';
   if (levelNumber === 7) return 'skitter';
-  if (levelNumber === 8) return 'elder';
-  const cycle: GargoyleArchetype[] = ['stalker', 'sentinel', 'skitter', 'echowing', 'elder'];
+  const cycle: GargoyleArchetype[] = ['stalker', 'sentinel', 'skitter', 'echowing'];
   return cycle[(levelNumber - 1) % cycle.length];
 }
 
@@ -130,6 +132,7 @@ function summarizeMechanics(level: LevelDef): string[] {
   if (level.vents.length > 0) out.push('Wind Vent');
   if (level.chimes.length > 0) out.push('Echo Chime');
   if (level.portals.length > 0) out.push('Portal Arches');
+  if (level.springs && level.springs.length > 0) out.push('Spring Launchers');
   let hasMoss = false;
   let hasCracked = false;
   let hasDecoy = false;
@@ -276,19 +279,20 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
     gargoyleStart.x = 3;
     gargoyleStart.z = 1;
   } else if (levelNumber === 3) {
-    // Signature Wall Crush & Pin Showcase: slide a heavy stone wall directly into the gargoyle pinned against a pillar!
+    // Signature Skitter + Wall Shove & Spring Launcher Showcase (herd the fast sprinter right into the trap!)
     for (let z = 0; z < size; z++) {
       for (let x = 0; x < size; x++) tiles[z][x] = 'floor';
     }
     trap.x = 1;
     trap.z = 1;
     tiles[1][1] = 'trap';
-    tiles[1][4] = 'pillar';
-    tiles[2][4] = 'pillar';
     tiles[0][3] = 'pillar';
     tiles[3][3] = 'pillar';
+    tiles[2][4] = 'pillar';
+    tiles[2][0] = 'pillar';
     gargoyleStart.x = 3;
     gargoyleStart.z = 2;
+    // Shoving wall on row 2 pushes Skitter toward the trap row/lane (never crushes!)
     walls.push({
       id: 'w0',
       axis: 'x',
@@ -309,7 +313,7 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
       ],
       initialSlot: 1,
     });
-    vents.push({ id: 'v0', pos: { x: 5, z: 2 }, dir: 3, power: 3, range: 4 });
+    vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 4, range: 5 });
     chimes.push({ id: 'c0', pos: { x: 4, z: 0 } });
   } else if (levelNumber === 4) {
     // Signature Domino Chain + Timed Trap Door Showcase!
@@ -375,7 +379,7 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
     };
     // Wind vent sweeping row 1 West into the trap (for primary Sentinel)
     vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 4, range: 5 });
-    // Sliding crush wall on row 3 so you can shove/crush the second gargoyle against pillar (4,3)
+    // Sliding wall on row 3 to shove/herd the second gargoyle toward the trap or timed trap door
     walls.push({
       id: 'w0',
       axis: 'x',
@@ -589,6 +593,11 @@ function rotateLevel(level: LevelDef, rot: number): LevelDef {
     b: rotatePos(p.b, s, r),
   }));
   const trapDoors = level.trapDoors?.map((d) => ({ ...d, pos: rotatePos(d.pos, s, r) }));
+  const springs: SpringDef[] | undefined = level.springs?.map((sp) => ({
+    ...sp,
+    pos: rotatePos(sp.pos, s, r),
+    dir: ((sp.dir + r) % 4) as Dir,
+  }));
   const secondGargoyle = level.secondGargoyle
     ? { ...level.secondGargoyle, start: rotatePos(level.secondGargoyle.start, s, r) }
     : undefined;
@@ -607,6 +616,7 @@ function rotateLevel(level: LevelDef, rot: number): LevelDef {
     vents,
     chimes,
     portals,
+    springs,
   };
 }
 
@@ -964,6 +974,57 @@ function buildRandomCandidate(
     }
   }
 
+  // 14b. Spring Launchers (vault gargoyles right over bushes/hedges, walls, or broken slabs)
+  const springs: SpringDef[] = [];
+  const wantSprings = custom ? custom.includeSprings : levelNumber >= 6 && rng() < 0.72;
+  if (wantSprings) {
+    const desiredDist = size >= 7 ? 3 : 2;
+    let placedSpring: SpringDef | null = null;
+    // Prefer placing a spring so it vaults cleanly over a bush/hedge toward the interior or trap
+    const shuffledCells = shuffle(rng, candidates);
+    for (const c of shuffledCells) {
+      if (isOccupied(occupied, c.x, c.z)) continue;
+      const dirs = shuffle(rng, [0, 1, 2, 3] as Dir[]);
+      for (const dir of dirs) {
+        const d = DIR_DELTAS[dir];
+        const mid = { x: c.x + d.x, z: c.z + d.z };
+        const land = { x: c.x + d.x * desiredDist, z: c.z + d.z * desiredDist };
+        if (!inBounds(size, mid.x, mid.z) || !inBounds(size, land.x, land.z)) continue;
+        if (tiles[mid.z][mid.x] !== 'pillar') continue;
+        if (tiles[land.z][land.x] === 'pillar') continue;
+        const hitsTrap = samePos(land, trap);
+        if (hitsTrap || !isOccupied(occupied, land.x, land.z) || samePos(land, gargoyleStart)) {
+          placedSpring = { id: `sp${springs.length}`, pos: c, dir, distance: desiredDist };
+          markOccupied(occupied, c.x, c.z);
+          break;
+        }
+      }
+      if (placedSpring) break;
+    }
+    // Fallback: aim a spring generally toward the trap from a free cell
+    if (!placedSpring) {
+      for (const c of shuffledCells) {
+        if (isOccupied(occupied, c.x, c.z)) continue;
+        const dirs = ([0, 1, 2, 3] as Dir[]).sort((a, b) => {
+          const da = manhattan({ x: c.x + DIR_DELTAS[a].x * 2, z: c.z + DIR_DELTAS[a].z * 2 }, trap);
+          const db = manhattan({ x: c.x + DIR_DELTAS[b].x * 2, z: c.z + DIR_DELTAS[b].z * 2 }, trap);
+          return da - db;
+        });
+        for (const dir of dirs) {
+          const d = DIR_DELTAS[dir];
+          const land = { x: c.x + d.x * 2, z: c.z + d.z * 2 };
+          if (!inBounds(size, land.x, land.z)) continue;
+          if (tiles[land.z][land.x] === 'pillar') continue;
+          placedSpring = { id: `sp${springs.length}`, pos: c, dir, distance: 2 };
+          markOccupied(occupied, c.x, c.z);
+          break;
+        }
+        if (placedSpring) break;
+      }
+    }
+    if (placedSpring) springs.push(placedSpring);
+  }
+
   // 15. Secondary Gargoyle
   let secondGargoyle: SecondaryGargoyleDef | undefined;
   const wantTwin = custom ? custom.twinGargoyles : levelNumber >= 8 && size >= 7 && levelNumber % 2 === 0;
@@ -997,6 +1058,7 @@ function buildRandomCandidate(
     vents,
     chimes,
     portals,
+    springs: springs.length > 0 ? springs : undefined,
     par: 0,
     maxMoves: 12,
     solution: [],
@@ -1012,7 +1074,7 @@ export function generateLevel(levelNumber: number, salt = 0): LevelDef {
   const maxSearchDepth = safeLevel <= 3 ? 6 : safeLevel <= 7 ? 7 : 8;
   const buffer = safeLevel <= 2 ? 7 : safeLevel <= 5 ? 6 : safeLevel <= 9 ? 5 : 4;
 
-  // Keep Lv 1..5 curated so players experience every twist cleanly (classic, patrol/wide/eject, crush, domino/trapdoor, twin gargoyles!)
+  // Keep Lv 1..5 curated so players experience every twist cleanly (classic, patrol/wide/eject, skitter/shove, domino/trapdoor, twin 2-layer trap!)
   const attempts = safeLevel <= 5 ? 0 : 28;
   let bestFallback: LevelDef | null = null;
   let bestFallbackPar = -1;

@@ -6,8 +6,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CustomLevelModal } from './components/CustomLevelModal';
 import { HudOverlay } from './components/HudOverlay';
+import { RulesIntroModal } from './components/RulesIntroModal';
 import { OutcomeModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
+import { TutorialCard } from './components/TutorialCard';
 import {
   DEFAULT_CUSTOM_OPTIONS,
   generateCustomLevel,
@@ -23,6 +25,7 @@ import {
 import { CatchTheGargoyleScene } from './game/scene';
 import { solveLevel } from './game/solver';
 import { loadSave, persistSave, type SaveData } from './game/storage';
+import { getMechanismsInLevel, INTRO_STEPS, type MechanismId } from './game/tutorials';
 import type { DynamicState, LevelDef, PlayerAction } from './game/types';
 
 type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
@@ -57,8 +60,12 @@ export default function App() {
   const [outcome, setOutcome] = useState<'won' | 'lost'>('won');
   const [webglError, setWebglError] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [customOptions, setCustomOptions] = useState<CustomLevelOptions>(DEFAULT_CUSTOM_OPTIONS);
   const [isCustomActive, setIsCustomActive] = useState(false);
+  const [introActive, setIntroActive] = useState(false);
+  const [introStepIndex, setIntroStepIndex] = useState(0);
+  const [mechanismQueue, setMechanismQueue] = useState<MechanismId[]>([]);
 
   // Refs for stable callbacks inside the Three.js mount effect
   const phaseRef = useRef<GamePhase>(phase);
@@ -68,6 +75,7 @@ export default function App() {
   const saltRef = useRef<number>(salt);
   const historyRef = useRef<DynamicState[]>(history);
   const customOpenRef = useRef<boolean>(customOpen);
+  const guideOpenRef = useRef<boolean>(guideOpen);
   const customOptsRef = useRef<CustomLevelOptions>(customOptions);
   const isCustomRef = useRef<boolean>(isCustomActive);
 
@@ -78,8 +86,90 @@ export default function App() {
   saltRef.current = salt;
   historyRef.current = history;
   customOpenRef.current = customOpen;
+  guideOpenRef.current = guideOpen;
   customOptsRef.current = customOptions;
   isCustomRef.current = isCustomActive;
+
+  const markMechanismsSeen = useCallback((ids: MechanismId[]) => {
+    if (ids.length === 0) return;
+    setSave((prev) => {
+      const nextSet = new Set(prev.seenMechanisms);
+      let changed = false;
+      for (const id of ids) {
+        if (!nextSet.has(id)) {
+          nextSet.add(id);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      const updated = { ...prev, seenMechanisms: Array.from(nextSet) };
+      persistSave(updated);
+      return updated;
+    });
+  }, []);
+
+  const triggerTutorialsForLevel = useCallback((lvl: LevelDef, forceIntro = false) => {
+    const curSave = saveRef.current;
+    const seen = new Set(curSave.seenMechanisms);
+    const unseen = getMechanismsInLevel(lvl).filter((id) => !seen.has(id));
+    if (forceIntro || (!curSave.hasSeenIntro && lvl.levelNumber === 1)) {
+      setIntroStepIndex(0);
+      setIntroActive(true);
+      // Queue only non-basic mechanisms after the intro walkthrough finishes
+      setMechanismQueue(unseen.filter((id) => id !== 'slidingWall' && id !== 'windVent' && id !== 'echoChime'));
+    } else {
+      setIntroActive(false);
+      setMechanismQueue(unseen);
+    }
+  }, []);
+
+  const handleDismissIntro = useCallback(() => {
+    setIntroActive(false);
+    setSave((prev) => {
+      const nextSet = new Set(prev.seenMechanisms);
+      nextSet.add('slidingWall');
+      nextSet.add('windVent');
+      nextSet.add('echoChime');
+      const updated: SaveData = {
+        ...prev,
+        hasSeenIntro: true,
+        seenMechanisms: Array.from(nextSet),
+      };
+      persistSave(updated);
+      return updated;
+    });
+  }, []);
+
+  const handleAcknowledgeMechanism = useCallback(() => {
+    setMechanismQueue((prev) => {
+      if (prev.length === 0) return prev;
+      const [first, ...rest] = prev;
+      markMechanismsSeen([first]);
+      return rest;
+    });
+  }, [markMechanismsSeen]);
+
+  const handleSkipMechanisms = useCallback(() => {
+    setMechanismQueue((prev) => {
+      if (prev.length > 0) markMechanismsSeen(prev);
+      return [];
+    });
+  }, [markMechanismsSeen]);
+
+  const handleReplayTutorials = useCallback(() => {
+    setSave((prev) => {
+      const updated: SaveData = { ...prev, hasSeenIntro: false, seenMechanisms: [] };
+      persistSave(updated);
+      saveRef.current = updated;
+      return updated;
+    });
+    setGuideOpen(false);
+    if (phaseRef.current === 'title') {
+      sceneRef.current?.setTitleMode(false);
+      setPhase('playing');
+    }
+    triggerTutorialsForLevel(levelRef.current, true);
+  }, [triggerTutorialsForLevel]);
 
   // Mirror state machine to document.body.dataset.state
   useEffect(() => {
@@ -156,8 +246,9 @@ export default function App() {
     if (enterPlaying) {
       sceneRef.current?.setTitleMode(false);
       setPhase('playing');
+      triggerTutorialsForLevel(generated);
     }
-  }, [clearOutcomeTimer]);
+  }, [clearOutcomeTimer, triggerTutorialsForLevel]);
 
   const loadCustomLevel = useCallback((opts: CustomLevelOptions, newSalt = 0) => {
     clearOutcomeTimer();
@@ -175,7 +266,8 @@ export default function App() {
     sceneRef.current?.loadLevel(generated, fresh);
     sceneRef.current?.setTitleMode(false);
     setPhase('playing');
-  }, [clearOutcomeTimer]);
+    triggerTutorialsForLevel(generated);
+  }, [clearOutcomeTimer, triggerTutorialsForLevel]);
 
   const handleRestart = useCallback(() => {
     clearOutcomeTimer();
@@ -265,6 +357,13 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
+      if (guideOpenRef.current) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setGuideOpen(false);
+        }
+        return;
+      }
       if (customOpenRef.current) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -278,6 +377,7 @@ export default function App() {
           e.preventDefault();
           sceneRef.current?.setTitleMode(false);
           setPhase('playing');
+          triggerTutorialsForLevel(levelRef.current);
         }
         return;
       }
@@ -317,6 +417,9 @@ export default function App() {
       if (key === 'c') {
         e.preventDefault();
         setCustomOpen(true);
+      } else if (key === 'g') {
+        e.preventDefault();
+        setGuideOpen(true);
       } else if (key === 'q' || e.key === 'ArrowLeft') {
         e.preventDefault();
         sceneRef.current?.rotateBoardBy(-1);
@@ -343,7 +446,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearOutcomeTimer, handleHint, handlePlayerAction, handleRestart, handleToggleMute, handleUndo, loadCustomLevel, loadSpecificLevel]);
+  }, [clearOutcomeTimer, handleHint, handlePlayerAction, handleRestart, handleToggleMute, handleUndo, loadCustomLevel, loadSpecificLevel, triggerTutorialsForLevel]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#1e232c]">
@@ -377,9 +480,11 @@ export default function App() {
             } else {
               sceneRef.current?.setTitleMode(false);
               setPhase('playing');
+              triggerTutorialsForLevel(level);
             }
           }}
           onOpenCustom={() => setCustomOpen(true)}
+          onOpenGuide={() => setGuideOpen(true)}
         />
       )}
 
@@ -406,8 +511,21 @@ export default function App() {
             }
           }}
           onOpenCustom={() => setCustomOpen(true)}
+          onOpenGuide={() => setGuideOpen(true)}
           onToggleMute={handleToggleMute}
           onPause={() => setPhase('paused')}
+        />
+      )}
+
+      {phase === 'playing' && gameState.status === 'playing' && !customOpen && !guideOpen && (introActive || mechanismQueue.length > 0) && (
+        <TutorialCard
+          mode={introActive ? 'intro' : 'mechanism'}
+          introStepIndex={introStepIndex}
+          mechanismQueue={mechanismQueue}
+          onNextIntro={() => setIntroStepIndex((i) => Math.min(INTRO_STEPS.length - 1, i + 1))}
+          onDismissIntro={handleDismissIntro}
+          onAcknowledgeMechanism={handleAcknowledgeMechanism}
+          onSkipMechanisms={handleSkipMechanisms}
         />
       )}
 
@@ -428,6 +546,7 @@ export default function App() {
         <PauseModal
           level={level}
           onResume={() => setPhase('playing')}
+          onOpenGuide={() => setGuideOpen(true)}
           onRestart={handleRestart}
           onTitle={() => {
             clearOutcomeTimer();
@@ -455,6 +574,22 @@ export default function App() {
             }
           }}
           onOpenCustom={() => setCustomOpen(true)}
+        />
+      )}
+
+      {guideOpen && (
+        <RulesIntroModal
+          seenMechanisms={save.seenMechanisms}
+          hasSeenIntro={save.hasSeenIntro}
+          isOnTitle={phase === 'title'}
+          onStartGame={() => {
+            setGuideOpen(false);
+            sceneRef.current?.setTitleMode(false);
+            setPhase('playing');
+            triggerTutorialsForLevel(level);
+          }}
+          onReplayTutorials={handleReplayTutorials}
+          onClose={() => setGuideOpen(false)}
         />
       )}
 

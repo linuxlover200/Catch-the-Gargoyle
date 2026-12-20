@@ -370,7 +370,7 @@ export function isCellSolidForWall(
   z: number
 ): boolean {
   if (!inBounds(level.size, x, z)) return true;
-  // Note: walls CAN slide onto a gargoyle's tile to shove or crush/pin it against obstacles!
+  // Note: walls can shove a gargoyle if the tile behind it is open, but never crush it.
   const tile = level.tiles[z][x];
   if (tile === 'pillar' || tile === 'trap' || tile === 'decoy') return true;
   if (tile === 'cracked' && state.crackedBroken[tileIndex(level.size, x, z)]) return true;
@@ -405,6 +405,11 @@ export function isCellSolidForWall(
   }
   for (const p of level.portals) {
     if ((p.a.x === x && p.a.z === z) || (p.b.x === x && p.b.z === z)) return true;
+  }
+  if (level.springs) {
+    for (const sp of level.springs) {
+      if (sp.pos.x === x && sp.pos.z === z) return true;
+    }
   }
   return false;
 }
@@ -547,6 +552,64 @@ function advanceAlongDirection(
     if (level.tiles[cur.z][cur.x] === 'moss') {
       maxSteps = Math.max(maxSteps, steps + 1);
       continue;
+    }
+
+    // Spring launcher vaults gargoyle straight over bushes, hedges, walls, and hazards!
+    if (level.springs) {
+      const springIdx = level.springs.findIndex((s) => samePos(s.pos, cur));
+      if (springIdx >= 0) {
+        const sp = level.springs[springIdx];
+        const sd = DIR_DELTAS[sp.dir];
+        let land: GridPos | null = null;
+        for (let dist = Math.max(1, sp.distance); dist >= 1; dist--) {
+          const lx = cur.x + sd.x * dist;
+          const lz = cur.z + sd.z * dist;
+          if (
+            inBounds(level.size, lx, lz) &&
+            !isCellSolidForGargoyle(level, state, lx, lz) &&
+            !isAnyOtherGargoyleAt(state, gargoyleIdx, lx, lz)
+          ) {
+            land = { x: lx, z: lz };
+            break;
+          }
+        }
+        if (land) {
+          const fromPos = { ...cur };
+          cur = land;
+          path.push({ ...cur });
+          hopped = true;
+          events.push({
+            kind: 'springLaunch',
+            index: springIdx,
+            pos: { ...sp.pos },
+            from: fromPos,
+            to: { ...cur },
+            dir: sp.dir,
+            gargoyleIdx,
+          });
+          if (level.tiles[cur.z][cur.x] === 'trap') {
+            caught = true;
+            caughtReason = 'trap';
+            break;
+          }
+          if (getOpenTrapDoorAt(level, state.moves, cur.x, cur.z)) {
+            caught = true;
+            caughtReason = 'trapdoor';
+            break;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // Emit subtle hedge rustle when brushing right next to a bush or hedge
+  for (const adj of DIR_DELTAS) {
+    const ax = cur.x + adj.x;
+    const az = cur.z + adj.z;
+    if (inBounds(level.size, ax, az) && level.tiles[az][ax] === 'pillar') {
+      events.push({ kind: 'hedgeRustle', pos: { x: ax, z: az } });
+      break;
     }
   }
 
@@ -715,11 +778,9 @@ export function chooseGargoyleDir(
       const dist = nearestTrapDistance(level, state.moves, evalPos);
       const curDist = nearestTrapDistance(level, state.moves, start);
       let sc = dist * 8;
-      if (curDist <= 2 && dist === curDist) sc += 5;
+      // Gently orbits sideways around the trap instead of hiding rigidly in corners
+      if (curDist <= 3 && dist === curDist) sc += 6;
       if (isTrap) sc = -1000;
-      candidates.push({ dir: d, score: sc, isTrap });
-    } else if (archetype === 'elder') {
-      const sc = scoreFleeDestination(level, state, gargoyleIdx, evalPos, 1);
       candidates.push({ dir: d, score: sc, isTrap });
     } else {
       const sc = scoreFleeDestination(level, state, gargoyleIdx, evalPos, 0);
@@ -764,7 +825,32 @@ export function isActionLegal(
       const nextSlot = curSlot + action.delta;
       if (nextSlot < 0 || nextSlot >= w.slots.length) return false;
       const nextCells = getWallCells(w, nextSlot);
-      return nextCells.every((c) => !isCellSolidForWall(level, state, action.wallIndex, c.x, c.z));
+      if (!nextCells.every((c) => !isCellSolidForWall(level, state, action.wallIndex, c.x, c.z))) {
+        return false;
+      }
+      // Walls may shove a gargoyle if the tile behind it is clear, but may never crush it!
+      const from = w.slots[curSlot];
+      const to = w.slots[nextSlot];
+      const pushDx = Math.sign(to.x - from.x);
+      const pushDz = Math.sign(to.z - from.z);
+      const count = getGargoyleCount(state);
+      for (let gi = 0; gi < count; gi++) {
+        if (!isGargoyleActive(state, gi)) continue;
+        const gp = getGargoylePos(state, gi);
+        if (!nextCells.some((c) => samePos(c, gp))) continue;
+        const bx = gp.x + pushDx;
+        const bz = gp.z + pushDz;
+        const nextOccupiedByWall = nextCells.some((c) => c.x === bx && c.z === bz);
+        if (
+          nextOccupiedByWall ||
+          !inBounds(level.size, bx, bz) ||
+          isCellSolidForGargoyle(level, state, bx, bz) ||
+          isAnyOtherGargoyleAt(state, gi, bx, bz)
+        ) {
+          return false;
+        }
+      }
+      return true;
     }
     case 'rotateTurnstile': {
       const t = level.turnstiles[action.index];
@@ -988,7 +1074,7 @@ export function applyPlayerAction(
         const nextCells = getWallCells(w, nextSlot);
         let pushedInfo: { gargoyleIdx: number; from: GridPos; to: GridPos } | undefined;
 
-        // Check if moving wall hits any active gargoyle (shove back OR crush against obstacle!)
+        // Check if moving wall shoves any active gargoyle back into an open tile
         const count = getGargoyleCount(state);
         state.wallSlots[action.wallIndex] = nextSlot;
         for (let gi = 0; gi < count; gi++) {
@@ -998,39 +1084,23 @@ export function applyPlayerAction(
 
           const behindX = gp.x + pushDx;
           const behindZ = gp.z + pushDz;
-          const blocked =
-            !inBounds(level.size, behindX, behindZ) ||
-            isCellSolidForGargoyle(level, state, behindX, behindZ) ||
-            isAnyOtherGargoyleAt(state, gi, behindX, behindZ);
-
-          if (blocked) {
-            // CRUSHED & PINNED against pillar / edge / wall!
+          const gTo = { x: behindX, z: behindZ };
+          setGargoylePos(state, gi, gTo);
+          setGargoyleStun(state, gi, 1);
+          pushedInfo = { gargoyleIdx: gi, from: { ...gp }, to: gTo };
+          events.push({
+            kind: 'gargoyleMove',
+            gargoyleIdx: gi,
+            path: [{ ...gp }, gTo],
+            facing: getGargoylePatrolDir(state, gi),
+            hopped: false,
+          });
+          if (level.tiles[gTo.z][gTo.x] === 'trap') {
             markGargoyleCaught(state, gi);
-            events.push({
-              kind: 'caught',
-              pos: { ...gp },
-              gargoyleIdx: gi,
-              reason: 'crush',
-            });
-          } else {
-            const gTo = { x: behindX, z: behindZ };
-            setGargoylePos(state, gi, gTo);
-            setGargoyleStun(state, gi, 1);
-            pushedInfo = { gargoyleIdx: gi, from: { ...gp }, to: gTo };
-            events.push({
-              kind: 'gargoyleMove',
-              gargoyleIdx: gi,
-              path: [{ ...gp }, gTo],
-              facing: getGargoylePatrolDir(state, gi),
-              hopped: false,
-            });
-            if (level.tiles[gTo.z][gTo.x] === 'trap') {
-              markGargoyleCaught(state, gi);
-              events.push({ kind: 'caught', pos: { ...gTo }, gargoyleIdx: gi, reason: 'trap' });
-            } else if (getOpenTrapDoorAt(level, state.moves, gTo.x, gTo.z)) {
-              markGargoyleCaught(state, gi);
-              events.push({ kind: 'caught', pos: { ...gTo }, gargoyleIdx: gi, reason: 'trapdoor' });
-            }
+            events.push({ kind: 'caught', pos: { ...gTo }, gargoyleIdx: gi, reason: 'trap' });
+          } else if (getOpenTrapDoorAt(level, state.moves, gTo.x, gTo.z)) {
+            markGargoyleCaught(state, gi);
+            events.push({ kind: 'caught', pos: { ...gTo }, gargoyleIdx: gi, reason: 'trapdoor' });
           }
         }
 
@@ -1152,7 +1222,10 @@ export function applyPlayerAction(
     const archetype = getGargoyleArchetype(level, state, gi);
     const choice = chooseGargoyleDir(level, state, gi);
     if (choice.dir !== null) {
-      const steps = archetype === 'skitter' ? 2 : 1;
+      const steps =
+        archetype === 'skitter' || (archetype === 'echowing' && Boolean(state.bellLureTarget))
+          ? 2
+          : 1;
       const usedPortal = { value: false };
       const preEventsLen = events.length;
       const res = advanceAlongDirection(

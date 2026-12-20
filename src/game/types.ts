@@ -7,7 +7,7 @@ export interface GridPos {
 
 export type TileKind = 'floor' | 'pillar' | 'trap' | 'moss' | 'cracked' | 'decoy';
 
-export type GargoyleArchetype = 'stalker' | 'skitter' | 'echowing' | 'elder' | 'sentinel';
+export type GargoyleArchetype = 'stalker' | 'skitter' | 'echowing' | 'sentinel';
 
 export type GateChannel = 0 | 1; // 0: Amber Diamond, 1: Verdigris Circle
 
@@ -84,6 +84,14 @@ export interface PortalPairDef {
   b: GridPos;
 }
 
+export interface SpringDef {
+  id: string;
+  pos: GridPos;
+  dir: Dir;
+  /** Number of tiles the launcher vaults a gargoyle (over bushes, walls, or gaps). */
+  distance: number;
+}
+
 export interface SecondaryGargoyleDef {
   start: GridPos;
   archetype: GargoyleArchetype;
@@ -108,6 +116,7 @@ export interface LevelDef {
   vents: WindVentDef[];
   chimes: ChimeDef[];
   portals: PortalPairDef[];
+  springs?: SpringDef[];
   par: number;
   maxMoves: number;
   solution: PlayerAction[];
@@ -164,8 +173,10 @@ export type TurnEvent =
   | { kind: 'gargoyleMove'; gargoyleIdx?: number; path: GridPos[]; facing: Dir; hopped: boolean; teleported?: { from: GridPos; to: GridPos } }
   | { kind: 'slabCrack'; pos: GridPos }
   | { kind: 'decoyBounce'; pos: GridPos }
+  | { kind: 'springLaunch'; index: number; pos: GridPos; from: GridPos; to: GridPos; dir: Dir; gargoyleIdx?: number }
+  | { kind: 'hedgeRustle'; pos: GridPos }
   | { kind: 'trapDoorToggle'; index: number; open: boolean }
-  | { kind: 'caught'; pos: GridPos; gargoyleIdx?: number; reason?: 'trap' | 'crush' | 'trapdoor' }
+  | { kind: 'caught'; pos: GridPos; gargoyleIdx?: number; reason?: 'trap' | 'trapdoor' }
   | { kind: 'escaped' };
 
 export interface GargoyleMeta {
@@ -197,18 +208,10 @@ export const GARGOYLE_META: Record<GargoyleArchetype, GargoyleMeta> = {
   echowing: {
     archetype: 'echowing',
     label: 'Sandstone Echo-Wing',
-    trait: 'Hops broken pits & circles the trap',
+    trait: 'Darts 2 steps to chimes & glides over gaps',
     eyeHex: 0x6ba7e8,
     stoneHex: 0x8f8574,
     accentCss: '#6ba7e8',
-  },
-  elder: {
-    archetype: 'elder',
-    label: 'Obsidian Elder',
-    trait: 'Plans 2 steps ahead to avoid corners',
-    eyeHex: 0xe36259,
-    stoneHex: 0x3b3d44,
-    accentCss: '#e36259',
   },
   sentinel: {
     archetype: 'sentinel',
