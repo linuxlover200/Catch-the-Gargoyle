@@ -1360,26 +1360,26 @@ export function buildEjectChute(dir: Dir, mats: StoneMaterialLibrary, span = 1):
   g.add(holder);
 
   const w = 0.72 + (span - 1);
-  // Sloping stone ramp leading over the cornice edge (+Z)
-  const ramp = new THREE.Mesh(new RoundedBoxGeometry(w, 0.09, 0.56, 2, 0.02), mats.iron);
-  ramp.position.set(0, -0.04, 0.22);
-  ramp.rotation.x = 0.42;
+  // Sloping stone ramp leading over the cornice edge (+Z), raised clear of the rim trim
+  const ramp = new THREE.Mesh(new RoundedBoxGeometry(w, 0.07, 0.56, 2, 0.02), mats.iron);
+  ramp.position.set(0, 0.02, 0.24);
+  ramp.rotation.x = 0.36;
   holder.add(ramp);
 
   // Raised side cheek rails
-  const railGeo = new RoundedBoxGeometry(0.08, 0.16, 0.52, 2, 0.02);
+  const railGeo = new RoundedBoxGeometry(0.08, 0.14, 0.56, 2, 0.02);
   for (const s of [-1, 1]) {
     const r = new THREE.Mesh(railGeo, mats.bronze);
-    r.position.set(s * (w / 2 - 0.04), 0.04, 0.22);
-    r.rotation.x = 0.34;
+    r.position.set(s * (w / 2 - 0.04), 0.08, 0.24);
+    r.rotation.x = 0.36;
     holder.add(r);
   }
 
   // Glowing outward amber chevron marker laid flush along the ramp slope
   const chevron = new THREE.Mesh(new THREE.ConeGeometry(0.115, 0.24, 4), mats.channelMat[0]);
-  chevron.rotation.x = Math.PI / 2 + 0.42;
+  chevron.rotation.x = Math.PI / 2 + 0.36;
   chevron.rotation.y = Math.PI / 4;
-  chevron.position.set(0, -0.015, 0.26);
+  chevron.position.set(0, 0.055, 0.28);
   holder.add(chevron);
 
   return g;
