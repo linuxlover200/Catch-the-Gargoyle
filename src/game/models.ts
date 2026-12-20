@@ -1939,21 +1939,10 @@ export function buildCourtyardFoundation(
     }
   }
 
-  // Low carved Gothic outer parapet battlements (merlons + plinth coping) outside playable rim
+  // Low carved Gothic outer parapet battlements (merlons) outside playable rim
   const merlonGeo = carveStoneGeo(new RoundedBoxGeometry(0.42, 0.24, 0.14, 2, 0.025), 0.006, 8.8, 3.1);
   const parapetCapGeo = new RoundedBoxGeometry(0.48, 0.055, 0.18, 2, 0.015);
-  const copingGeoX = new RoundedBoxGeometry(boardSpan - 0.96, 0.075, 0.12, 2, 0.018);
-  const copingGeoZ = new RoundedBoxGeometry(0.12, 0.075, boardSpan - 0.96, 2, 0.018);
   const rimOff = boardSpan / 2 - 0.11;
-  for (const side of [-1, 1]) {
-    const railX = new THREE.Mesh(copingGeoX, mats.basalt);
-    railX.position.set(0, 0.018, side * rimOff);
-    railX.receiveShadow = true;
-    const railZ = new THREE.Mesh(copingGeoZ, mats.basalt);
-    railZ.position.set(side * rimOff, 0.018, 0);
-    railZ.receiveShadow = true;
-    group.add(railX, railZ);
-  }
   const merlonCount = Math.max(2, size - 1);
   for (let i = 0; i < merlonCount; i++) {
     const u = merlonCount === 1 ? 0 : (i / (merlonCount - 1)) * 2 - 1;
