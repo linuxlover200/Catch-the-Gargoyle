@@ -1,0 +1,6 @@
+{
+  "name": "Catch the Gargoyle",
+  "description": "A 3D stone puzzle-action game where you slide walls, turn gear gates, and trigger ancient mechanisms to herd a gargoyle into the trap across endless procedural levels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,422 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyPlayerAction,
+  calculateLevelScore,
+  createInitialState,
+  getWallCells,
+  isGateClosed,
+} from './rules';
+import {
+  DEFAULT_CUSTOM_OPTIONS,
+  generateCustomLevel,
+  generateLevel,
+  getArchetypeForLevel,
+  getBoardSizeForLevel,
+} from './generator';
+import { solveLevel } from './solver';
+import type { LevelDef, TileKind } from './types';
+
+function makeEmptyLevel(size = 5): LevelDef {
+  const tiles: TileKind[][] = Array.from({ length: size }, () =>
+    Array.from({ length: size }, () => 'floor' as TileKind)
+  );
+  tiles[1][1] = 'trap';
+  return {
+    levelNumber: 1,
+    seed: 1,
+    size,
+    name: 'Test Yard',
+    archetype: 'stalker',
+    tiles,
+    trap: { x: 1, z: 1 },
+    gargoyleStart: { x: 3, z: 1 },
+    walls: [],
+    turnstiles: [],
+    gates: [],
+    levers: [],
+    plates: [],
+    vents: [],
+    chimes: [],
+    portals: [],
+    par: 1,
+    maxMoves: 10,
+    solution: [],
+    mechanicsSummary: [],
+  };
+}
+
+test('wind vent pushes gargoyle into trap and wins immediately', () => {
+  const level = makeEmptyLevel(5);
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 1 }, dir: 3, power: 2, range: 4 });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.deepEqual(s1.gargoyle, { x: 1, z: 1 });
+});
+
+test('sliding wall onto pressure plate toggles linked gate', () => {
+  const level = makeEmptyLevel(5);
+  level.gates.push({ id: 'g0', pos: { x: 2, z: 2 }, channel: 0, initiallyClosed: true });
+  level.plates.push({ id: 'pl0', pos: { x: 0, z: 3 }, channel: 0 });
+  level.walls.push({
+    id: 'w0',
+    axis: 'z',
+    slots: [
+      { x: 0, z: 2 },
+      { x: 0, z: 3 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  assert.equal(isGateClosed(level, s0, 0), true);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(s1);
+  assert.equal(isGateClosed(level, s1, 0), false);
+});
+
+test('wet moss slides gargoyle continuously along direction of travel', () => {
+  const level = makeEmptyLevel(6);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 4, z: 1 };
+  level.tiles[1][3] = 'moss';
+  level.tiles[1][2] = 'moss';
+  level.vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 1, range: 4 });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.deepEqual(s1.gargoyle, { x: 1, z: 1 });
+});
+
+test('portal teleports gargoyle directly into trap when aligned', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 3, z: 3 };
+  level.portals.push({ id: 'p0', a: { x: 2, z: 3 }, b: { x: 1, z: 1 } });
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 3 }, dir: 3, power: 1, range: 4 });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+});
+
+test('chime bell lures gargoyle toward the bell instead of fleeing trap', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 3, z: 1 };
+  level.chimes.push({ id: 'c0', pos: { x: 0, z: 1 } });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'ringChime', index: 0 });
+  assert.ok(s1);
+  assert.deepEqual(s1.gargoyle, { x: 2, z: 1 });
+});
+
+test('loss condition triggers cleanly when move limit is reached', () => {
+  const level = makeEmptyLevel(5);
+  level.maxMoves = 2;
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'wait' });
+  assert.ok(s1);
+  assert.equal(s1.status, 'playing');
+  const s2 = applyPlayerAction(level, s1, { type: 'wait' });
+  assert.ok(s2);
+  assert.equal(s2.status, 'lost');
+});
+
+test('procedural generator creates solvable levels across levels 1 to 16 with ramping size and archetypes', () => {
+  assert.equal(getBoardSizeForLevel(1), 5);
+  assert.equal(getBoardSizeForLevel(3), 6);
+  assert.equal(getBoardSizeForLevel(6), 7);
+  assert.equal(getBoardSizeForLevel(10), 8);
+  assert.equal(getArchetypeForLevel(1), 'stalker');
+  assert.equal(getArchetypeForLevel(2), 'sentinel');
+  assert.equal(getArchetypeForLevel(3), 'skitter');
+  assert.equal(getArchetypeForLevel(5), 'sentinel');
+  assert.equal(getArchetypeForLevel(8), 'elder');
+
+  for (let lv = 1; lv <= 16; lv++) {
+    const level = generateLevel(lv);
+    assert.ok(level.par >= 1, `level ${lv} should have par >= 1`);
+    assert.ok(level.maxMoves > level.par, `level ${lv} should have maxMoves > par`);
+    assert.ok(level.solution.length > 0, `level ${lv} should include verified solution`);
+    // Replay stored solution to verify 100% win accuracy!
+    let s = createInitialState(level);
+    for (const act of level.solution) {
+      const next = applyPlayerAction(level, s, act);
+      assert.ok(next, `level ${lv} action ${JSON.stringify(act)} must be legal`);
+      s = next;
+    }
+    assert.equal(s.status, 'won', `level ${lv} solution must end in won state`);
+  }
+});
+
+test('solver returns exact par moves on simple wind-shot puzzle', () => {
+  const level = makeEmptyLevel(5);
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 1 }, dir: 3, power: 2, range: 4 });
+  const res = solveLevel(level, { maxDepth: 4, maxNodes: 500 });
+  assert.equal(res.solvable, true);
+  assert.equal(res.par, 1);
+});
+
+test('score calculation rewards par completion and streaks', () => {
+  const underPar = calculateLevelScore(3, 2, 4, 2);
+  const overPar = calculateLevelScore(3, 6, 4, 0);
+  assert.ok(underPar > overPar);
+});
+
+test('sentinel patrols straight lines and reverses 180 degrees when hitting an obstacle', () => {
+  const level = makeEmptyLevel(5);
+  level.archetype = 'sentinel';
+  level.trap = { x: 4, z: 4 };
+  level.gargoyleStart = { x: 2, z: 1 };
+  level.tiles[1][4] = 'pillar'; // East wall blocks after 1 step
+  const s0 = createInitialState(level);
+  assert.equal(s0.patrolDir, 1); // Starts facing East toward trap's X side
+  // Step East to (3,1)
+  const s1 = applyPlayerAction(level, s0, { type: 'wait' });
+  assert.ok(s1);
+  assert.deepEqual(s1.gargoyle, { x: 3, z: 1 });
+  assert.equal(s1.patrolDir, 1);
+  // Next wait hits pillar at (4,1), reverses straight back West (3) to (2,1)
+  const s2 = applyPlayerAction(level, s1, { type: 'wait' });
+  assert.ok(s2);
+  assert.deepEqual(s2.gargoyle, { x: 2, z: 1 });
+  assert.equal(s2.patrolDir, 3);
+});
+
+test('wide 2-tile sliding wall occupies both perpendicular cells and blocks movement', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 4 };
+  level.gargoyleStart = { x: 3, z: 0 };
+  level.walls.push({
+    id: 'w0',
+    axis: 'z',
+    span: 2,
+    slots: [
+      { x: 1, z: 1 },
+      { x: 1, z: 2 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  assert.deepEqual(getWallCells(level.walls[0], 0), [
+    { x: 1, z: 1 },
+    { x: 2, z: 1 },
+  ]);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(s1);
+  assert.equal(s1.wallSlots[0], 1);
+  assert.deepEqual(getWallCells(level.walls[0], 1), [
+    { x: 1, z: 2 },
+    { x: 2, z: 2 },
+  ]);
+});
+
+test('ejectable wall can be pushed off the board rim, emitting wallEject and clearing tiles', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 4 };
+  level.gargoyleStart = { x: 4, z: 4 };
+  level.walls.push({
+    id: 'w0',
+    axis: 'z',
+    slots: [
+      { x: 2, z: 0 },
+      { x: 2, z: 1 },
+    ],
+    initialSlot: 0,
+    ejectable: true,
+    ejectEnd: 'start',
+  });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: -1 });
+  assert.ok(s1);
+  assert.equal(s1.wallSlots[0], -1);
+  assert.deepEqual(getWallCells(level.walls[0], s1.wallSlots[0]), []);
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'wallEject' && ev.wallIndex === 0));
+  // Cannot slide an already ejected wall
+  assert.equal(applyPlayerAction(level, s1, { type: 'slideWall', wallIndex: 0, delta: 1 }), null);
+});
+
+test('sliding wall crushes gargoyle against a pillar and wins with crush reason', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 4 };
+  level.gargoyleStart = { x: 2, z: 2 };
+  level.tiles[2][3] = 'pillar';
+  level.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [
+      { x: 1, z: 2 },
+      { x: 2, z: 2 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.equal(s1.primaryCaught, true);
+  assert.ok(
+    s1.lastEvent.some((ev) => ev.kind === 'caught' && ev.reason === 'crush'),
+    'expected crush catch event'
+  );
+});
+
+test('sliding wall shoves gargoyle back one tile when space behind is open', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 4 };
+  level.gargoyleStart = { x: 2, z: 2 };
+  level.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [
+      { x: 1, z: 2 },
+      { x: 2, z: 2 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'playing');
+  assert.ok(
+    s1.lastEvent.some(
+      (ev) =>
+        ev.kind === 'wallSlide' &&
+        ev.pushedGargoyle &&
+        ev.pushedGargoyle.from.x === 2 &&
+        ev.pushedGargoyle.to.x === 3
+    ),
+    'expected wallSlide event with pushedGargoyle from (2,2) to (3,2)'
+  );
+  // Shoved to (3,2) before its own end-of-turn move
+  assert.notDeepEqual(s1.gargoyle, { x: 2, z: 2 });
+});
+
+test('timed trap door opens on its cycle period and catches a gargoyle with trapdoor reason', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 0 };
+  level.gargoyleStart = { x: 3, z: 2 };
+  level.trapDoors = [{ id: 'td0', pos: { x: 2, z: 2 }, period: 2, offset: 0 }];
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 2 }, dir: 3, power: 1, range: 3 });
+  const s0 = createInitialState(level);
+  // Trapdoor at offset=0 is open on turn 0; firing vent shoves gargoyle onto open door
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.equal(s1.primaryCaught, true);
+  assert.ok(
+    s1.lastEvent.some((ev) => ev.kind === 'caught' && ev.reason === 'trapdoor'),
+    'expected trapdoor catch event'
+  );
+});
+
+test('chained domino trigger: sliding wall onto pressure plate fires linked wind vent into trap', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 3, z: 1 };
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 1 }, dir: 3, power: 2, range: 4 });
+  level.plates.push({
+    id: 'pl0',
+    pos: { x: 0, z: 3 },
+    channel: 0,
+    triggers: [{ type: 'fireVent', index: 0 }],
+  });
+  level.walls.push({
+    id: 'w0',
+    axis: 'z',
+    slots: [
+      { x: 0, z: 2 },
+      { x: 0, z: 3 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(s1);
+  assert.equal(s1.status, 'won');
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'dominoTrigger'));
+});
+
+test('twin gargoyles require both to be caught before winning the level', () => {
+  const level = makeEmptyLevel(6);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 3, z: 1 };
+  level.secondGargoyle = { archetype: 'stalker', start: { x: 4, z: 4 } };
+  level.vents.push({ id: 'v0', pos: { x: 4, z: 1 }, dir: 3, power: 2, range: 4 });
+  level.tiles[4][5] = 'pillar';
+  level.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [
+      { x: 3, z: 4 },
+      { x: 4, z: 4 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  assert.equal(s0.primaryCaught, false);
+  assert.equal(s0.extraGargoyles?.length, 1);
+  assert.equal(s0.extraGargoyles?.[0].caught, false);
+
+  // Catch primary gargoyle first -> still playing
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.primaryCaught, true);
+  assert.equal(s1.extraGargoyles?.[0].caught, false);
+  assert.equal(s1.status, 'playing');
+
+  // Catch second gargoyle via wall crush -> if it didn't move away, verify crush logic directly
+  const level2 = makeEmptyLevel(6);
+  level2.trap = { x: 1, z: 1 };
+  level2.gargoyleStart = { x: 2, z: 1 };
+  level2.secondGargoyle = { archetype: 'sentinel', start: { x: 4, z: 4 } };
+  level2.tiles[4][5] = 'pillar';
+  level2.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [
+      { x: 3, z: 4 },
+      { x: 4, z: 4 },
+    ],
+    initialSlot: 0,
+  });
+  const t0 = createInitialState(level2);
+  t0.primaryCaught = true;
+  const t1 = applyPlayerAction(level2, t0, { type: 'slideWall', wallIndex: 0, delta: 1 });
+  assert.ok(t1);
+  assert.equal(t1.extraGargoyles?.[0].caught, true);
+  assert.equal(t1.status, 'won');
+});
+
+test('generateCustomLevel honors user parameters and returns a verified solvable level', () => {
+  const custom = generateCustomLevel(
+    {
+      ...DEFAULT_CUSTOM_OPTIONS,
+      boardSize: 7,
+      archetype: 'skitter',
+      twinGargoyles: true,
+      hedges: 'many',
+      includeTrapDoors: true,
+      includePortals: false,
+      includeDecoy: false,
+    },
+    3,
+    1
+  );
+  assert.equal(custom.size, 7);
+  assert.equal(custom.archetype, 'skitter');
+  assert.ok(custom.par >= 1);
+  assert.ok(custom.solution.length > 0);
+  // Replay solution end-to-end
+  let s = createInitialState(custom);
+  for (const act of custom.solution) {
+    const next = applyPlayerAction(custom, s, act);
+    assert.ok(next, `custom action ${JSON.stringify(act)} must be legal`);
+    s = next;
+  }
+  assert.equal(s.status, 'won');
+});
+

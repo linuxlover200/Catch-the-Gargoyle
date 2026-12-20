@@ -1,0 +1,470 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CustomLevelModal } from './components/CustomLevelModal';
+import { HudOverlay } from './components/HudOverlay';
+import { OutcomeModal, PauseModal } from './components/StatusModals';
+import { TitleOverlay } from './components/TitleOverlay';
+import {
+  DEFAULT_CUSTOM_OPTIONS,
+  generateCustomLevel,
+  generateLevel,
+  type CustomLevelOptions,
+} from './game/generator';
+import {
+  applyPlayerAction,
+  calculateLevelScore,
+  canWallEjectOnDelta,
+  createInitialState,
+} from './game/rules';
+import { CatchTheGargoyleScene } from './game/scene';
+import { solveLevel } from './game/solver';
+import { loadSave, persistSave, type SaveData } from './game/storage';
+import type { DynamicState, LevelDef, PlayerAction } from './game/types';
+
+type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const sceneRef = useRef<CatchTheGargoyleScene | null>(null);
+  const outcomeTimerRef = useRef<number | null>(null);
+
+  const clearOutcomeTimer = useCallback(() => {
+    if (outcomeTimerRef.current !== null) {
+      window.clearTimeout(outcomeTimerRef.current);
+      outcomeTimerRef.current = null;
+    }
+  }, []);
+
+  const initialSave = useRef<SaveData>(loadSave()).current;
+  const initialLevel = useRef<LevelDef>(generateLevel(initialSave.highestLevel > 1 ? initialSave.highestLevel : 1, 0)).current;
+  const initialDyn = useRef<DynamicState>(createInitialState(initialLevel)).current;
+
+  const [phase, setPhase] = useState<GamePhase>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' ? 'playing' : 'title';
+  });
+  const [level, setLevel] = useState<LevelDef>(initialLevel);
+  const [gameState, setGameState] = useState<DynamicState>(initialDyn);
+  const [history, setHistory] = useState<DynamicState[]>([]);
+  const [save, setSave] = useState<SaveData>(initialSave);
+  const [salt, setSalt] = useState(0);
+  const [hoverHint, setHoverHint] = useState<string | null>(null);
+  const [lastRoundScore, setLastRoundScore] = useState(0);
+  const [outcome, setOutcome] = useState<'won' | 'lost'>('won');
+  const [webglError, setWebglError] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customOptions, setCustomOptions] = useState<CustomLevelOptions>(DEFAULT_CUSTOM_OPTIONS);
+  const [isCustomActive, setIsCustomActive] = useState(false);
+
+  // Refs for stable callbacks inside the Three.js mount effect
+  const phaseRef = useRef<GamePhase>(phase);
+  const levelRef = useRef<LevelDef>(level);
+  const stateRef = useRef<DynamicState>(gameState);
+  const saveRef = useRef<SaveData>(save);
+  const saltRef = useRef<number>(salt);
+  const historyRef = useRef<DynamicState[]>(history);
+  const customOpenRef = useRef<boolean>(customOpen);
+  const customOptsRef = useRef<CustomLevelOptions>(customOptions);
+  const isCustomRef = useRef<boolean>(isCustomActive);
+
+  phaseRef.current = phase;
+  levelRef.current = level;
+  stateRef.current = gameState;
+  saveRef.current = save;
+  saltRef.current = salt;
+  historyRef.current = history;
+  customOpenRef.current = customOpen;
+  customOptsRef.current = customOptions;
+  isCustomRef.current = isCustomActive;
+
+  // Mirror state machine to document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state = phase;
+  }, [phase]);
+
+  const handlePlayerAction = useCallback((action: PlayerAction) => {
+    if (phaseRef.current !== 'playing') return;
+    const curLevel = levelRef.current;
+    const curState = stateRef.current;
+    const next = applyPlayerAction(curLevel, curState, action);
+    if (!next) return;
+
+    setHistory((prev) => [...prev, curState]);
+    setGameState(next);
+    sceneRef.current?.syncState(next);
+
+    if (next.status === 'won') {
+      const prevSave = saveRef.current;
+      const newStreak = prevSave.streak + 1;
+      const roundScore = calculateLevelScore(
+        curLevel.levelNumber,
+        next.moves,
+        curLevel.par,
+        newStreak
+      );
+      const newTotal = prevSave.totalScore + roundScore;
+      const updatedSave: SaveData = {
+        ...prevSave,
+        highestLevel: Math.max(prevSave.highestLevel, curLevel.levelNumber + 1),
+        totalScore: newTotal,
+        bestScore: Math.max(prevSave.bestScore, newTotal),
+        streak: newStreak,
+      };
+      setLastRoundScore(roundScore);
+      setSave(updatedSave);
+      persistSave(updatedSave);
+      setHoverHint(null);
+      setOutcome('won');
+      clearOutcomeTimer();
+      outcomeTimerRef.current = window.setTimeout(() => {
+        outcomeTimerRef.current = null;
+        setPhase('gameover');
+      }, 2150);
+    } else if (next.status === 'lost') {
+      const updatedSave: SaveData = {
+        ...saveRef.current,
+        streak: 0,
+      };
+      setLastRoundScore(0);
+      setSave(updatedSave);
+      persistSave(updatedSave);
+      setHoverHint(null);
+      setOutcome('lost');
+      clearOutcomeTimer();
+      outcomeTimerRef.current = window.setTimeout(() => {
+        outcomeTimerRef.current = null;
+        setPhase('gameover');
+      }, 950);
+    }
+  }, [clearOutcomeTimer]);
+
+  const loadSpecificLevel = useCallback((levelNumber: number, newSalt = 0, enterPlaying = true) => {
+    clearOutcomeTimer();
+    const generated = generateLevel(levelNumber, newSalt);
+    const fresh = createInitialState(generated);
+    setIsCustomActive(false);
+    setSalt(newSalt);
+    setLevel(generated);
+    setGameState(fresh);
+    setHistory([]);
+    setHoverHint(null);
+    sceneRef.current?.loadLevel(generated, fresh);
+    if (enterPlaying) {
+      sceneRef.current?.setTitleMode(false);
+      setPhase('playing');
+    }
+  }, [clearOutcomeTimer]);
+
+  const loadCustomLevel = useCallback((opts: CustomLevelOptions, newSalt = 0) => {
+    clearOutcomeTimer();
+    const levelNum = levelRef.current.levelNumber;
+    const generated = generateCustomLevel(opts, levelNum, newSalt);
+    const fresh = createInitialState(generated);
+    setCustomOptions(opts);
+    setIsCustomActive(true);
+    setCustomOpen(false);
+    setSalt(newSalt);
+    setLevel(generated);
+    setGameState(fresh);
+    setHistory([]);
+    setHoverHint(null);
+    sceneRef.current?.loadLevel(generated, fresh);
+    sceneRef.current?.setTitleMode(false);
+    setPhase('playing');
+  }, [clearOutcomeTimer]);
+
+  const handleRestart = useCallback(() => {
+    clearOutcomeTimer();
+    const fresh = createInitialState(levelRef.current);
+    setGameState(fresh);
+    setHistory([]);
+    setHoverHint(null);
+    sceneRef.current?.loadLevel(levelRef.current, fresh);
+    sceneRef.current?.setTitleMode(false);
+    setPhase('playing');
+  }, [clearOutcomeTimer]);
+
+  const handleUndo = useCallback(() => {
+    if (phaseRef.current !== 'playing') return;
+    clearOutcomeTimer();
+    const prevStack = historyRef.current;
+    if (prevStack.length === 0) return;
+    const previous = prevStack[prevStack.length - 1];
+    setHistory(prevStack.slice(0, -1));
+    setGameState(previous);
+    sceneRef.current?.loadLevel(levelRef.current, previous);
+  }, [clearOutcomeTimer]);
+
+  const handleHint = useCallback(() => {
+    if (phaseRef.current !== 'playing') return;
+    const curLevel = levelRef.current;
+    const curState = stateRef.current;
+    const fromHere = solveLevel(curLevel, {
+      maxDepth: 7,
+      maxNodes: 4000,
+      startState: curState,
+    });
+    const describeHint = (act: PlayerAction) => {
+      if (act.type === 'wait') return 'Hint: Wait one turn to let the gargoyle step';
+      if (act.type === 'slideWall') {
+        const w = curLevel.walls[act.wallIndex];
+        const curSlot = curState.wallSlots[act.wallIndex];
+        if (w && canWallEjectOnDelta(w, curSlot, act.delta)) {
+          return 'Hint: Slide the glowing wall off the edge chute';
+        }
+      }
+      return 'Hint: Tap the glowing amber mechanism';
+    };
+    if (fromHere.solvable && fromHere.solution.length > 0) {
+      sceneRef.current?.setHintAction(fromHere.solution[0]);
+      setHoverHint(describeHint(fromHere.solution[0]));
+    } else if (curState.moves === 0 && curLevel.solution.length > 0) {
+      sceneRef.current?.setHintAction(curLevel.solution[0]);
+      setHoverHint(describeHint(curLevel.solution[0]));
+    } else {
+      setHoverHint('Hint: Try Undo or Restart to reset the stone path');
+    }
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setSave((prev) => {
+      const next = { ...prev, muted: !prev.muted };
+      sceneRef.current?.audio.setMuted(next.muted);
+      persistSave(next);
+      return next;
+    });
+  }, []);
+
+  // Mount Three.js scene ONCE
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+    const engine = new CatchTheGargoyleScene(container, {
+      onAction: (action) => handlePlayerAction(action),
+      onHoverChange: (hint) => setHoverHint(hint),
+      onWebglError: () => setWebglError(true),
+    });
+    engine.audio.setMuted(saveRef.current.muted);
+    engine.loadLevel(levelRef.current, stateRef.current);
+    engine.setTitleMode(phaseRef.current === 'title');
+    engine.start();
+    sceneRef.current = engine;
+
+    return () => {
+      clearOutcomeTimer();
+      engine.dispose();
+      sceneRef.current = null;
+    };
+  }, [clearOutcomeTimer, handlePlayerAction]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (customOpenRef.current) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setCustomOpen(false);
+        }
+        return;
+      }
+
+      if (phaseRef.current === 'title') {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          sceneRef.current?.setTitleMode(false);
+          setPhase('playing');
+        }
+        return;
+      }
+
+      if (phaseRef.current === 'gameover') {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (stateRef.current.status === 'won') {
+            loadSpecificLevel(levelRef.current.levelNumber + 1, 0, true);
+          } else {
+            handleRestart();
+          }
+        }
+        return;
+      }
+
+      if (key === 'p' || e.key === 'Escape') {
+        e.preventDefault();
+        setPhase((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
+        return;
+      }
+
+      if (key === 'm') {
+        handleToggleMute();
+        return;
+      }
+
+      if (phaseRef.current !== 'playing') return;
+
+      if (stateRef.current.status !== 'playing' && (e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault();
+        clearOutcomeTimer();
+        setPhase('gameover');
+        return;
+      }
+
+      if (key === 'c') {
+        e.preventDefault();
+        setCustomOpen(true);
+      } else if (key === 'q' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        sceneRef.current?.rotateBoardBy(-1);
+      } else if (key === 'e' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        sceneRef.current?.rotateBoardBy(1);
+      } else if (key === 'z') {
+        handleUndo();
+      } else if (key === 'r') {
+        handleRestart();
+      } else if (key === 'h') {
+        handleHint();
+      } else if (key === 'n') {
+        if (isCustomRef.current) {
+          loadCustomLevel(customOptsRef.current, saltRef.current + 1);
+        } else {
+          loadSpecificLevel(levelRef.current.levelNumber, saltRef.current + 1, true);
+        }
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        handlePlayerAction({ type: 'wait' });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [clearOutcomeTimer, handleHint, handlePlayerAction, handleRestart, handleToggleMute, handleUndo, loadCustomLevel, loadSpecificLevel]);
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-[#1e232c]">
+      {/* Dedicated isolated WebGL canvas container */}
+      <div
+        ref={mountRef}
+        data-testid="game-canvas-host"
+        className="absolute inset-0 h-full w-full"
+      />
+
+      {webglError && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#1e232c] p-6 text-center">
+          <div className="stone-panel max-w-sm rounded-lg p-6">
+            <h1 className="font-display text-2xl font-bold text-[#efe8d8]">
+              WebGL Unavailable
+            </h1>
+            <p className="mt-2 text-sm text-[#c4baa8]">
+              This 3D stone board requires WebGL graphics support. Please enable hardware acceleration or refresh the page.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {phase === 'title' && (
+        <TitleOverlay
+          highestLevel={save.highestLevel}
+          bestScore={save.bestScore}
+          onStart={(lv) => {
+            if (lv !== level.levelNumber) {
+              loadSpecificLevel(lv, 0, true);
+            } else {
+              sceneRef.current?.setTitleMode(false);
+              setPhase('playing');
+            }
+          }}
+          onOpenCustom={() => setCustomOpen(true)}
+        />
+      )}
+
+      {phase === 'playing' && (
+        <HudOverlay
+          level={level}
+          state={gameState}
+          totalScore={save.totalScore}
+          streak={save.streak}
+          muted={save.muted}
+          canUndo={history.length > 0}
+          hoverHint={gameState.status === 'playing' ? hoverHint : null}
+          onUndo={handleUndo}
+          onWait={() => handlePlayerAction({ type: 'wait' })}
+          onHint={handleHint}
+          onRotateLeft={() => sceneRef.current?.rotateBoardBy(-1)}
+          onRotateRight={() => sceneRef.current?.rotateBoardBy(1)}
+          onReset={handleRestart}
+          onNewBoard={() => {
+            if (isCustomActive) {
+              loadCustomLevel(customOptions, salt + 1);
+            } else {
+              loadSpecificLevel(level.levelNumber, salt + 1, true);
+            }
+          }}
+          onOpenCustom={() => setCustomOpen(true)}
+          onToggleMute={handleToggleMute}
+          onPause={() => setPhase('paused')}
+        />
+      )}
+
+      {phase === 'playing' && gameState.status === 'won' && (
+        <button
+          type="button"
+          onClick={() => {
+            clearOutcomeTimer();
+            setPhase('gameover');
+          }}
+          className="fixed bottom-20 left-1/2 z-20 -translate-x-1/2 cursor-pointer whitespace-nowrap rounded-md border border-[#e6be72]/45 bg-[#12161d]/92 px-4 py-2 font-display text-sm font-bold tracking-[0.12em] text-[#f0c06c] uppercase shadow-lg sm:bottom-22"
+        >
+          Caught! · Tap to view
+        </button>
+      )}
+
+      {phase === 'paused' && (
+        <PauseModal
+          level={level}
+          onResume={() => setPhase('playing')}
+          onRestart={handleRestart}
+          onTitle={() => {
+            clearOutcomeTimer();
+            sceneRef.current?.setTitleMode(true);
+            setPhase('title');
+          }}
+        />
+      )}
+
+      {phase === 'gameover' && (
+        <OutcomeModal
+          outcome={outcome}
+          level={level}
+          moves={gameState.moves}
+          roundScore={lastRoundScore}
+          bestScore={save.bestScore}
+          streak={save.streak}
+          onNextLevel={() => loadSpecificLevel(level.levelNumber + 1, 0, true)}
+          onRetry={handleRestart}
+          onNewBoard={() => {
+            if (isCustomActive) {
+              loadCustomLevel(customOptions, salt + 1);
+            } else {
+              loadSpecificLevel(level.levelNumber, salt + 1, true);
+            }
+          }}
+          onOpenCustom={() => setCustomOpen(true)}
+        />
+      )}
+
+      {customOpen && (
+        <CustomLevelModal
+          initialOptions={customOptions}
+          onGenerate={(opts) => loadCustomLevel(opts, salt + 1)}
+          onClose={() => setCustomOpen(false)}
+        />
+      )}
+    </main>
+  );
+}

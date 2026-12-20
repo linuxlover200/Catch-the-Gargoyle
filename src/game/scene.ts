@@ -1,0 +1,1939 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { StoneAudioEngine } from './audio';
+import {
+  buildBushOrHedge,
+  buildChime,
+  buildCourtyardFoundation,
+  buildDecoyPit,
+  buildEjectChute,
+  buildGargoyleRig,
+  buildGate,
+  buildLever,
+  buildPlate,
+  buildPortalArch,
+  buildSlidingWall,
+  buildTrapDoor,
+  buildTrapRig,
+  buildTurnstile,
+  buildWindVent,
+  carveStoneGeo,
+  createStoneMaterials,
+  dirToYaw,
+  type GargoyleRig,
+  type StoneMaterialLibrary,
+  type TrapDoorRig,
+  type TrapRig,
+} from './models';
+import {
+  canWallEjectOnDelta,
+  getWallCells,
+  getWallEjectDir,
+  isActionLegal,
+  isGateClosed,
+  isTrapDoorOpen,
+  predictGargoyleNextDir,
+  samePos,
+  tileIndex,
+} from './rules';
+import { createStoneTextures, type StoneTextureSet } from './textures';
+import {
+  DIR_DELTAS,
+  type Dir,
+  type DynamicState,
+  type GridPos,
+  type LevelDef,
+  type PlayerAction,
+  type SlidingWallDef,
+  type TurnEvent,
+} from './types';
+
+interface SceneCallbacks {
+  onAction: (action: PlayerAction) => void;
+  onHoverChange: (hint: string | null) => void;
+  onWebglError?: () => void;
+}
+
+interface InteractTarget {
+  mesh: THREE.Object3D;
+  label: string;
+  dragWallIndex?: number;
+  getAction: (hitPoint: THREE.Vector3) => PlayerAction | null;
+  worldCenter: () => THREE.Vector3;
+}
+
+interface Particle {
+  active: boolean;
+  life: number;
+  maxLife: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  scale: number;
+  rotSpeed: number;
+  color: THREE.Color;
+}
+
+const PARTICLE_COUNT = 110;
+const _vec3 = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _scale = new THREE.Vector3();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class CatchTheGargoyleScene {
+  private container: HTMLElement;
+  private callbacks: SceneCallbacks;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private isSoftwareGl: boolean;
+  private textures: StoneTextureSet;
+  private mats: StoneMaterialLibrary;
+  public audio: StoneAudioEngine;
+
+  private boardRoot = new THREE.Group();
+  private ambientMonoliths = new THREE.Group();
+  private level: LevelDef | null = null;
+  private state: DynamicState | null = null;
+
+  // Dynamic rig references
+  private gargoyleRig: GargoyleRig | null = null;
+  private secondGargoyleRig: GargoyleRig | null = null;
+  private trapRig: TrapRig | null = null;
+  private trapDoorRigs: TrapDoorRig[] = [];
+  private floorMeshes: THREE.Mesh[] = [];
+  private wallMeshes: THREE.Group[] = [];
+  private turnstileMeshes: THREE.Group[] = [];
+  private turnstileAngles: number[] = [];
+  private gateBlades: THREE.Group[] = [];
+  private leverHandles: THREE.Group[] = [];
+  private platePads: THREE.Mesh[] = [];
+  private chimeBells: THREE.Group[] = [];
+  private chimeSwing: number[] = [];
+  private portalRings: THREE.Mesh[] = [];
+  private brazierFlames: THREE.Mesh[] = [];
+  private interactables: InteractTarget[] = [];
+  private interactMeshes: THREE.Object3D[] = [];
+
+  // Selection / hint ring
+  private hoverRing: THREE.Mesh;
+  private hintRing: THREE.Mesh;
+  private hintPos: GridPos | null = null;
+  private chimeRipple: THREE.Mesh;
+  private chimeRippleAge = 10;
+
+  // Pooled burst particles
+  private particles: Particle[] = [];
+  private particleMesh: THREE.InstancedMesh;
+  private particleCursor = 0;
+
+  // Atmosphere weather systems (rain, drifting dust motes, rising brazier embers)
+  private ambientDotTex: THREE.CanvasTexture | null = null;
+  private rainLines: THREE.LineSegments | null = null;
+  private rainSeeds: Float32Array | null = null;
+  private rainActive = false;
+  private dustPoints: THREE.Points | null = null;
+  private dustPhases: Float32Array | null = null;
+  private emberPoints: THREE.Points | null = null;
+  private emberLife: Float32Array | null = null;
+  private emberCornerIdx: Uint8Array | null = null;
+  private emberCorners: THREE.Vector3[] = [];
+
+  // Animation & state
+  private frameId = 0;
+  private lastTime = 0;
+  private elapsed = 0;
+  private isDisposed = false;
+  private isTitleMode = true;
+  private hitstopTimer = 0;
+  private trauma = 0;
+  private baseTarget = new THREE.Vector3(0, 0.25, 0);
+  private targetAzimuth: number | null = null;
+  private gargoyleVisualPos = new THREE.Vector3();
+  private gargoyleHopProgress = 1;
+  private gargoyleHopPath: THREE.Vector3[] = [];
+  private gargoyleSquash = 1;
+  private secondGargoyleVisualPos = new THREE.Vector3();
+  private secondGargoyleHopProgress = 1;
+  private secondGargoyleHopPath: THREE.Vector3[] = [];
+  private secondGargoyleSquash = 1;
+  private trapClosedTarget = 0;
+  private trapClosedCurrent = 0;
+  private pendingTrapSnap = false;
+  private pendingTrapPos: GridPos | null = null;
+  private victoryFocusActive = false;
+  private ejectingWalls: Map<number, { dir: Dir; age: number; startPos: THREE.Vector3 }> = new Map();
+  private resizeObserver: ResizeObserver;
+  private raycaster = new THREE.Raycaster();
+  private pointerNDC = new THREE.Vector2();
+  private pointerDownPos = { x: 0, y: 0 };
+  private lastHoverCheck = 0;
+
+  // Direct drag-to-slide wall state
+  private dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.45);
+  private dragHitPt = new THREE.Vector3();
+  private activeWallDrag: {
+    wallIndex: number;
+    startSlot: number;
+    startWorld: THREE.Vector3;
+    startHit: THREE.Vector3;
+    previewOffset: number;
+    moved: boolean;
+  } | null = null;
+
+  // Camera transition on start
+  private titleAzimuth = 0.68;
+  private playingDistance = 10;
+
+  constructor(container: HTMLElement, callbacks: SceneCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+    this.audio = new StoneAudioEngine();
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x1e232c);
+    this.scene.fog = new THREE.FogExp2(0x1e232c, 0.032);
+
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 120);
+    this.camera.position.set(7.5, 8.2, 8.5);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 3));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(width, height);
+    container.appendChild(this.renderer.domElement);
+
+    // Zero-dependency studio reflection environment (kept subtle so matte stone stays chalky & natural)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.18;
+    pmrem.dispose();
+
+    // Lighting rig: warm overcast twilight amber key + cool quarry fill + crisp rim
+    const hemi = new THREE.HemisphereLight(0x88a2c4, 0x302921, 0.68);
+    this.scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xffd7a3, 1.75);
+    key.position.set(6.5, 11.5, 5.5);
+    if (!this.isSoftwareGl) {
+      key.castShadow = true;
+      key.shadow.mapSize.set(2048, 2048);
+      key.shadow.camera.left = -9;
+      key.shadow.camera.right = 9;
+      key.shadow.camera.top = 9;
+      key.shadow.camera.bottom = -9;
+      key.shadow.camera.near = 2;
+      key.shadow.camera.far = 32;
+      key.shadow.bias = -0.0004;
+      key.shadow.normalBias = 0.02;
+    }
+    this.scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0x7ca6d6, 0.68);
+    rim.position.set(-8, 6.5, -7.5);
+    this.scene.add(rim);
+
+    // Procedural textures & stone materials
+    this.textures = createStoneTextures(this.renderer);
+    this.mats = createStoneMaterials(this.textures);
+
+    // Distant gothic quarry monoliths surrounding the void
+    this.buildDistantMonoliths();
+    this.scene.add(this.ambientMonoliths);
+    this.scene.add(this.boardRoot);
+
+    // Hover & Hint rings
+    const ringGeo = new THREE.RingGeometry(0.42, 0.52, 4);
+    ringGeo.rotateX(-Math.PI / 2);
+    ringGeo.rotateY(Math.PI / 4);
+    this.hoverRing = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xf4b956,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.hoverRing.position.y = 0.04;
+    this.hoverRing.visible = false;
+    this.boardRoot.add(this.hoverRing);
+
+    const hintGeo = new THREE.RingGeometry(0.44, 0.58, 24);
+    hintGeo.rotateX(-Math.PI / 2);
+    this.hintRing = new THREE.Mesh(
+      hintGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffd069,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.hintRing.position.y = 0.055;
+    this.hintRing.visible = false;
+    this.boardRoot.add(this.hintRing);
+
+    // Expanding stone chime ripple ring
+    this.chimeRipple = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.44, 28).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0xe6b868,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      })
+    );
+    this.chimeRipple.visible = false;
+    this.boardRoot.add(this.chimeRipple);
+
+    // Pooled InstancedMesh particles (dust, stone chips, wind streaks, embers)
+    const pGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    const pMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.8,
+      metalness: 0.05,
+    });
+    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, PARTICLE_COUNT);
+    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.particleMesh.frustumCulled = false;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      this.particles.push({
+        active: false,
+        life: 0,
+        maxLife: 1,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        scale: 0,
+        rotSpeed: 0,
+        color: new THREE.Color(0xd2c8b8),
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.particleMesh.setMatrixAt(i, _mat4);
+      this.particleMesh.setColorAt(i, new THREE.Color(0xd2c8b8));
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+
+    // OrbitControls for effortless rotating of the 3D stone board
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enablePan = false;
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minPolarAngle = 0.34;
+    this.controls.maxPolarAngle = 1.24;
+    this.controls.minDistance = 5.5;
+    this.controls.maxDistance = 28;
+    this.controls.target.copy(this.baseTarget);
+    this.controls.addEventListener('start', () => {
+      this.targetAzimuth = null;
+    });
+
+    // Build ambient rain, drifting dust motes, and rising brazier embers
+    this.buildAtmosphereSystems();
+
+    // Event bindings
+    const dom = this.renderer.domElement;
+    dom.style.touchAction = 'none';
+    dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointermove', this.handlePointerMove);
+    dom.addEventListener('pointerup', this.handlePointerUp);
+    dom.addEventListener('pointercancel', this.handlePointerCancel);
+    dom.addEventListener('webglcontextlost', this.handleContextLost);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.lastTime = performance.now();
+  }
+
+  private buildAtmosphereSystems(): void {
+    // Soft radial alpha sprite texture for dust motes & crackling ember sparks
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.45, 'rgba(255,255,255,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    this.ambientDotTex = new THREE.CanvasTexture(c);
+
+    // 1. Falling angled rain streaks (toggled dynamically per level mood)
+    const rainCount = this.isSoftwareGl ? 65 : 220;
+    const rainPositions = new Float32Array(rainCount * 6);
+    this.rainSeeds = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      const rx = (Math.random() - 0.5) * 14;
+      const ry = Math.random() * 12;
+      const rz = (Math.random() - 0.5) * 14;
+      this.rainSeeds[i * 3] = rx;
+      this.rainSeeds[i * 3 + 1] = ry;
+      this.rainSeeds[i * 3 + 2] = rz;
+      rainPositions[i * 6] = rx;
+      rainPositions[i * 6 + 1] = ry;
+      rainPositions[i * 6 + 2] = rz;
+      rainPositions[i * 6 + 3] = rx - 0.08;
+      rainPositions[i * 6 + 4] = ry - 0.58;
+      rainPositions[i * 6 + 5] = rz + 0.05;
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+    const rMat = new THREE.LineBasicMaterial({
+      color: 0x9ab4d2,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.rainLines = new THREE.LineSegments(rGeo, rMat);
+    this.rainLines.visible = false;
+    this.rainLines.frustumCulled = false;
+    this.scene.add(this.rainLines);
+
+    // 2. Drifting lantern-lit stone dust motes
+    const dustCount = this.isSoftwareGl ? 32 : 85;
+    const dPos = new Float32Array(dustCount * 3);
+    this.dustPhases = new Float32Array(dustCount * 2);
+    for (let i = 0; i < dustCount; i++) {
+      dPos[i * 3] = (Math.random() - 0.5) * 10;
+      dPos[i * 3 + 1] = 0.25 + Math.random() * 4.2;
+      dPos[i * 3 + 2] = (Math.random() - 0.5) * 10;
+      this.dustPhases[i * 2] = Math.random() * Math.PI * 2;
+      this.dustPhases[i * 2 + 1] = 0.35 + Math.random() * 0.5;
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    const dMat = new THREE.PointsMaterial({
+      map: this.ambientDotTex,
+      color: 0xd6cfc2,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.dustPoints = new THREE.Points(dGeo, dMat);
+    this.dustPoints.frustumCulled = false;
+    this.scene.add(this.dustPoints);
+
+    // 3. Rising crackling embers drifting from the 4 corner braziers
+    const emberCount = this.isSoftwareGl ? 24 : 56;
+    const ePos = new Float32Array(emberCount * 3);
+    this.emberLife = new Float32Array(emberCount);
+    this.emberCornerIdx = new Uint8Array(emberCount);
+    for (let i = 0; i < emberCount; i++) {
+      this.emberLife[i] = Math.random();
+      this.emberCornerIdx[i] = i % 4;
+      ePos[i * 3 + 1] = -20; // hidden until corners set in loadLevel
+    }
+    const eGeo = new THREE.BufferGeometry();
+    eGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
+    const eMat = new THREE.PointsMaterial({
+      map: this.ambientDotTex,
+      color: 0xffa43b,
+      size: 0.18,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.emberPoints = new THREE.Points(eGeo, eMat);
+    this.emberPoints.frustumCulled = false;
+    this.scene.add(this.emberPoints);
+  }
+
+  public start(): void {
+    if (this.isDisposed) return;
+    this.lastTime = performance.now();
+    this.tick();
+  }
+
+  private buildDistantMonoliths(): void {
+    const distantMat = new THREE.MeshStandardMaterial({
+      color: 0x2a303a,
+      roughness: 0.96,
+      metalness: 0.02,
+    });
+    const spireData = [
+      [-18, -9, -18, 3.0, 15, 3.0],
+      [19, -10, -21, 3.6, 17, 3.2],
+      [-23, -10, 10, 3.2, 13, 3.2],
+      [22, -10, 12, 3.0, 15, 2.8],
+      [0, -12, -26, 5.4, 14, 3.6],
+    ];
+    for (const [x, y, z, w, h, d] of spireData) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), distantMat);
+      m.position.set(x, y, z);
+      m.rotation.y = x * 0.08 + z * 0.05;
+      this.ambientMonoliths.add(m);
+    }
+  }
+
+  private gridToWorld(size: number, p: GridPos, y = 0): THREE.Vector3 {
+    const off = (size - 1) / 2;
+    return new THREE.Vector3(p.x - off, y, p.z - off);
+  }
+
+  private wallSlotToWorld(size: number, w: SlidingWallDef, slotIdx: number, y = 0): THREE.Vector3 {
+    const anchor = w.slots[slotIdx];
+    const span = w.span ?? 1;
+    const base = this.gridToWorld(size, anchor, y);
+    if (span > 1) {
+      const shift = (span - 1) * 0.5;
+      if (w.axis === 'x') base.z += shift;
+      else base.x += shift;
+    }
+    return base;
+  }
+
+  public setTitleMode(titleMode: boolean): void {
+    this.isTitleMode = titleMode;
+    this.controls.enabled = !titleMode;
+    if (!titleMode && this.level) {
+      this.frameBoardForViewport(this.level.size);
+    }
+  }
+
+  public frameBoardForViewport(size: number): void {
+    const aspect = Math.max(0.45, this.camera.aspect);
+    const baseDist = size * 1.65 + 2.8;
+    // Pull back gracefully on narrow portrait mobile screens so all 4 corners fit with balanced margin
+    const mobileScale = aspect < 0.85 ? (1.0 / aspect) * 1.19 : aspect < 1.1 ? 1.12 : 1.0;
+    this.playingDistance = Math.min(28, Math.max(7.2, baseDist * mobileScale));
+    const elev = aspect < 0.85 ? 0.8 : 0.74;
+    const distH = this.playingDistance * Math.cos(elev);
+    const distY = this.playingDistance * Math.sin(elev);
+    const az = this.controls.getAzimuthalAngle() || -0.72;
+    this.camera.position.set(Math.sin(az) * distH, distY, Math.cos(az) * distH);
+    this.controls.target.copy(this.baseTarget);
+    this.controls.update();
+  }
+
+  public rotateBoardBy(quarterTurns: 1 | -1): void {
+    const current = this.targetAzimuth ?? this.controls.getAzimuthalAngle();
+    this.targetAzimuth = current + quarterTurns * (Math.PI / 2);
+  }
+
+  public setHintAction(action: PlayerAction | null): void {
+    if (!this.level || !this.state || !action || action.type === 'wait') {
+      this.hintPos = null;
+      this.hintRing.visible = false;
+      return;
+    }
+    let pos: GridPos | null = null;
+    if (action.type === 'slideWall') {
+      const slot = this.state.wallSlots[action.wallIndex];
+      const w = this.level.walls[action.wallIndex];
+      pos = slot >= 0 ? w.slots[slot] : null;
+    } else if (action.type === 'rotateTurnstile') {
+      pos = this.level.turnstiles[action.index].pos;
+    } else if (action.type === 'toggleLever') {
+      pos = this.level.levers[action.index].pos;
+    } else if (action.type === 'fireVent') {
+      pos = this.level.vents[action.index].pos;
+    } else if (action.type === 'ringChime') {
+      pos = this.level.chimes[action.index].pos;
+    }
+    this.hintPos = pos;
+    if (pos) {
+      const wp = this.gridToWorld(this.level.size, pos, 0.06);
+      this.hintRing.position.set(wp.x, 0.06, wp.z);
+      this.hintRing.visible = true;
+    } else {
+      this.hintRing.visible = false;
+    }
+  }
+
+  public loadLevel(level: LevelDef, state: DynamicState): void {
+    // Clear previous dynamic children (preserve hover/hint/ripple rings)
+    const preserve = new Set<THREE.Object3D>([this.hoverRing, this.hintRing, this.chimeRipple]);
+    for (let i = this.boardRoot.children.length - 1; i >= 0; i--) {
+      const child = this.boardRoot.children[i];
+      if (!preserve.has(child)) {
+        this.boardRoot.remove(child);
+      }
+    }
+    if (this.gargoyleRig) {
+      this.gargoyleRig.dispose();
+      this.gargoyleRig = null;
+    }
+    if (this.secondGargoyleRig) {
+      this.secondGargoyleRig.dispose();
+      this.secondGargoyleRig = null;
+    }
+
+    this.level = level;
+    this.state = state;
+    this.hintPos = null;
+    this.hintRing.visible = false;
+    this.hoverRing.visible = false;
+    this.floorMeshes = [];
+    this.wallMeshes = [];
+    this.trapDoorRigs = [];
+    this.turnstileMeshes = [];
+    this.turnstileAngles = [];
+    this.gateBlades = [];
+    this.leverHandles = [];
+    this.platePads = [];
+    this.chimeBells = [];
+    this.chimeSwing = [];
+    this.portalRings = [];
+    this.interactables = [];
+    this.interactMeshes = [];
+    this.trapClosedTarget = state.status === 'won' ? 1 : 0;
+    this.trapClosedCurrent = this.trapClosedTarget;
+    this.pendingTrapSnap = false;
+    this.pendingTrapPos = null;
+    this.victoryFocusActive = false;
+    this.activeWallDrag = null;
+    this.secondGargoyleHopProgress = 1;
+    this.secondGargoyleHopPath = [];
+    this.ejectingWalls.clear();
+    this.baseTarget.set(0, 0.25, 0);
+
+    const S = level.size;
+    // Stormy rain arrives dynamically on dramatic levels (Lv 2, 4, 5, 7, 8, ...)
+    this.rainActive = level.levelNumber % 2 === 0 || level.levelNumber === 5 || level.levelNumber >= 8;
+    if (this.rainLines) this.rainLines.visible = this.rainActive;
+    const halfB = S / 2 + 0.16;
+    this.emberCorners = [
+      new THREE.Vector3(-halfB, 0.85, -halfB),
+      new THREE.Vector3(halfB, 0.85, -halfB),
+      new THREE.Vector3(-halfB, 0.85, halfB),
+      new THREE.Vector3(halfB, 0.85, halfB),
+    ];
+
+    // 1. Stepped Courtyard Foundation & 4 Corner Braziers
+    const found = buildCourtyardFoundation(S, this.mats);
+    this.brazierFlames = found.flames;
+    this.boardRoot.add(found.group);
+
+    // 2. Hand-dressed chamfered stone floor flagstones (high-res bevel segments)
+    const slabGeo = carveStoneGeo(new RoundedBoxGeometry(0.955, 0.24, 0.955, 4, 0.032), 0.006, 7.6, 4.2);
+    for (let z = 0; z < S; z++) {
+      for (let x = 0; x < S; x++) {
+        const kind = level.tiles[z][x];
+        const mat =
+          kind === 'moss'
+            ? this.mats.moss
+            : kind === 'cracked'
+              ? this.mats.cracked
+              : this.mats.limestone;
+        const slab = new THREE.Mesh(slabGeo, mat);
+        const wp = this.gridToWorld(S, { x, z }, -0.12);
+        slab.position.copy(wp);
+        slab.receiveShadow = true;
+        this.boardRoot.add(slab);
+        this.floorMeshes.push(slab);
+
+        if (kind === 'pillar') {
+          const isObstacle = (tx: number, tz: number) =>
+            tx >= 0 && tx < S && tz >= 0 && tz < S && level.tiles[tz][tx] === 'pillar';
+          const hedge = buildBushOrHedge(this.mats, x * 3 + z * 7, {
+            north: isObstacle(x, z - 1),
+            east: isObstacle(x + 1, z),
+            south: isObstacle(x, z + 1),
+            west: isObstacle(x - 1, z),
+          });
+          hedge.position.set(wp.x, 0, wp.z);
+          this.boardRoot.add(hedge);
+        } else if (kind === 'trap') {
+          this.trapRig = buildTrapRig(this.mats);
+          this.trapRig.group.position.set(wp.x, 0, wp.z);
+          this.boardRoot.add(this.trapRig.group);
+        } else if (kind === 'decoy') {
+          const decoy = buildDecoyPit(this.mats);
+          decoy.position.set(wp.x, 0, wp.z);
+          this.boardRoot.add(decoy);
+        }
+      }
+    }
+
+    // 3. Sliding Wall rail grooves, drop chutes & movable blocks (supports wide 2-tile barriers & ejectable walls!)
+    level.walls.forEach((w, wallIdx) => {
+      const span = w.span ?? 1;
+      // Recessed stone rail track(s) along all slots (dual parallel rails for wide 2-tile barriers)
+      for (let sp = 0; sp < span; sp++) {
+        const offsetVec = new THREE.Vector3(
+          w.axis === 'z' ? sp : 0,
+          0,
+          w.axis === 'x' ? sp : 0
+        );
+        const first = this.gridToWorld(S, w.slots[0], 0.015).add(offsetVec);
+        const last = this.gridToWorld(S, w.slots[w.slots.length - 1], 0.015).add(offsetVec);
+        const mid = first.clone().add(last).multiplyScalar(0.5);
+        const len = first.distanceTo(last) + 0.56;
+        const groove = new THREE.Mesh(
+          new RoundedBoxGeometry(
+            w.axis === 'x' ? len : 0.24,
+            0.034,
+            w.axis === 'z' ? len : 0.24,
+            2,
+            0.012
+          ),
+          this.mats.iron
+        );
+        groove.position.copy(mid);
+        groove.receiveShadow = true;
+        this.boardRoot.add(groove);
+      }
+
+      // Edge drop chute marking where an ejectable wall slides off the courtyard!
+      if (w.ejectable) {
+        const eDir = getWallEjectDir(w);
+        const endIdx = (w.ejectEnd ?? 'end') === 'end' ? w.slots.length - 1 : 0;
+        const ejectDelta: 1 | -1 = (w.ejectEnd ?? 'end') === 'end' ? 1 : -1;
+        const edgeWorld = this.wallSlotToWorld(S, w, endIdx, 0);
+        const ed = DIR_DELTAS[eDir];
+        const chute = buildEjectChute(eDir, this.mats, span);
+        chute.position.set(edgeWorld.x + ed.x * 0.52, 0.0, edgeWorld.z + ed.z * 0.52);
+        this.boardRoot.add(chute);
+
+        // Make the drop chute itself clickable/hoverable so ejecting a wall at the rim feels effortless!
+        const cW = w.axis === 'z' ? 0.96 + (span - 1) : 0.72;
+        const cD = w.axis === 'x' ? 0.96 + (span - 1) : 0.72;
+        const chuteProxy = new THREE.Mesh(
+          new THREE.BoxGeometry(cW, 0.5, cD),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        chuteProxy.position.set(ed.x * 0.24, 0.14, ed.z * 0.24);
+        chute.add(chuteProxy);
+        this.interactMeshes.push(chuteProxy);
+        this.interactables.push({
+          mesh: chuteProxy,
+          label: 'Drop Chute · Tap to eject wall off the board',
+          worldCenter: () => new THREE.Vector3(edgeWorld.x, 0.06, edgeWorld.z),
+          getAction: () => {
+            if (!this.level || !this.state) return null;
+            if (this.state.wallSlots[wallIdx] !== endIdx) return null;
+            const act: PlayerAction = { type: 'slideWall', wallIndex: wallIdx, delta: ejectDelta };
+            return isActionLegal(this.level, this.state, act) ? act : null;
+          },
+        });
+      }
+
+      const wg = buildSlidingWall(w.axis, this.mats, {
+        span,
+        ejectable: w.ejectable,
+      });
+      const initialSlot = state.wallSlots[wallIdx];
+      if (initialSlot >= 0) {
+        const curPos = this.wallSlotToWorld(S, w, initialSlot, 0);
+        wg.position.set(curPos.x, 0, curPos.z);
+        wg.visible = true;
+      } else {
+        wg.visible = false;
+      }
+      this.boardRoot.add(wg);
+      this.wallMeshes.push(wg);
+
+      // Raycast proxy covering the entire wall footprint (supports smart directional slide & eject!)
+      const pW = w.axis === 'z' ? 0.95 + (span - 1) : 0.95;
+      const pD = w.axis === 'x' ? 0.95 + (span - 1) : 0.95;
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(pW, span > 1 ? 1.05 : 0.95, pD),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      proxy.position.set(0, span > 1 ? 0.52 : 0.45, 0);
+      wg.add(proxy);
+      this.interactMeshes.push(proxy);
+      const label = w.ejectable
+        ? span > 1
+          ? 'Wide Ejectable Barrier · Drag along rail or drop off edge'
+          : 'Ejectable Wall · Drag or tap toward chute to drop off'
+        : span > 1
+          ? 'Wide Barrier · Drag along twin rails or tap either end'
+          : 'Sliding Wall · Drag along rail or tap either end';
+      this.interactables.push({
+        mesh: proxy,
+        label,
+        dragWallIndex: wallIdx,
+        worldCenter: () => wg.position.clone().setY(0.05),
+        getAction: (hitPoint) => {
+          if (!this.state) return null;
+          const slot = this.state.wallSlots[wallIdx];
+          if (slot < 0) return null;
+          // Determine preferred slide direction from tap side relative to wall center
+          const localDelta = w.axis === 'x' ? hitPoint.x - wg.position.x : hitPoint.z - wg.position.z;
+          const preferred: 1 | -1 = localDelta >= 0 ? 1 : -1;
+          const fallback: 1 | -1 = preferred === 1 ? -1 : 1;
+          // Prioritize ejecting when wall is already sitting right beside its drop chute
+          const prefAct: PlayerAction = { type: 'slideWall', wallIndex: wallIdx, delta: preferred };
+          const fallAct: PlayerAction = { type: 'slideWall', wallIndex: wallIdx, delta: fallback };
+          if (
+            this.level &&
+            canWallEjectOnDelta(w, slot, preferred) &&
+            isActionLegal(this.level, this.state, prefAct)
+          ) {
+            return prefAct;
+          }
+          if (this.level && isActionLegal(this.level, this.state, prefAct)) return prefAct;
+          if (this.level && isActionLegal(this.level, this.state, fallAct)) return fallAct;
+          return null;
+        },
+      });
+    });
+
+    // 4. Turnstiles
+    level.turnstiles.forEach((t, idx) => {
+      const tg = buildTurnstile(t, this.mats);
+      const wp = this.gridToWorld(S, t.pos, 0);
+      tg.position.set(wp.x, 0, wp.z);
+      const angle = -state.turnstileDirs[idx] * (Math.PI / 2);
+      tg.rotation.y = angle;
+      this.turnstileAngles.push(angle);
+      this.boardRoot.add(tg);
+      this.turnstileMeshes.push(tg);
+
+      const proxy = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.55, 0.55, 0.95, 10),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      proxy.position.y = 0.45;
+      tg.add(proxy);
+      this.interactMeshes.push(proxy);
+      this.interactables.push({
+        mesh: proxy,
+        label: 'Gear Turnstile · Rotate 90° clockwise',
+        worldCenter: () => tg.position.clone().setY(0.05),
+        getAction: () => ({ type: 'rotateTurnstile', index: idx }),
+      });
+    });
+
+    // 5. Retractable Rune Gates
+    level.gates.forEach((g) => {
+      const built = buildGate(g.channel, this.mats);
+      const wp = this.gridToWorld(S, g.pos, 0);
+      built.group.position.set(wp.x, 0, wp.z);
+      this.boardRoot.add(built.group);
+      this.gateBlades.push(built.blades);
+    });
+
+    // 6. Levers
+    level.levers.forEach((l, idx) => {
+      const built = buildLever(l.channel, this.mats);
+      const wp = this.gridToWorld(S, l.pos, 0);
+      built.group.position.set(wp.x, 0, wp.z);
+      this.boardRoot.add(built.group);
+      this.leverHandles.push(built.handle);
+
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(0.92, 0.95, 0.92),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      proxy.position.y = 0.45;
+      built.group.add(proxy);
+      this.interactMeshes.push(proxy);
+      this.interactables.push({
+        mesh: proxy,
+        label:
+          l.channel === 0
+            ? 'Amber Lever · Toggle amber diamond gates'
+            : 'Verdigris Lever · Toggle circle gates',
+        worldCenter: () => built.group.position.clone().setY(0.05),
+        getAction: () => ({ type: 'toggleLever', index: idx }),
+      });
+    });
+
+    // 7. Pressure Plates
+    level.plates.forEach((p) => {
+      const built = buildPlate(p.channel, this.mats);
+      const wp = this.gridToWorld(S, p.pos, 0);
+      built.group.position.set(wp.x, 0, wp.z);
+      this.boardRoot.add(built.group);
+      this.platePads.push(built.pad);
+    });
+
+    // 8. Wind Vents (+ subtle floor gust direction strips!)
+    level.vents.forEach((v, idx) => {
+      const vg = buildWindVent(v.dir, this.mats);
+      const wp = this.gridToWorld(S, v.pos, 0);
+      vg.position.set(wp.x, 0, wp.z);
+      this.boardRoot.add(vg);
+
+      // Subtle floor gust lane markers
+      const d = DIR_DELTAS[v.dir];
+      const markGeo = new THREE.BoxGeometry(
+        v.dir % 2 === 1 ? 0.32 : 0.14,
+        0.015,
+        v.dir % 2 === 0 ? 0.32 : 0.14
+      );
+      for (let k = 1; k <= v.range; k++) {
+        const mx = v.pos.x + d.x * k;
+        const mz = v.pos.z + d.z * k;
+        if (mx < 0 || mz < 0 || mx >= S || mz >= S) break;
+        const mPos = this.gridToWorld(S, { x: mx, z: mz }, 0.012);
+        const mk = new THREE.Mesh(markGeo, this.mats.windRune);
+        mk.position.copy(mPos);
+        this.boardRoot.add(mk);
+        if (level.tiles[mz][mx] === 'trap') break;
+      }
+
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 0.98, 0.95),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      proxy.position.y = 0.45;
+      vg.add(proxy);
+      this.interactMeshes.push(proxy);
+      this.interactables.push({
+        mesh: proxy,
+        label: `Wind Vent · Blasts gargoyle ${v.power} tiles`,
+        worldCenter: () => vg.position.clone().setY(0.05),
+        getAction: () => ({ type: 'fireVent', index: idx }),
+      });
+    });
+
+    // 9. Echo Chime Bells
+    level.chimes.forEach((c, idx) => {
+      const built = buildChime(this.mats);
+      const wp = this.gridToWorld(S, c.pos, 0);
+      built.group.position.set(wp.x, 0, wp.z);
+      this.boardRoot.add(built.group);
+      this.chimeBells.push(built.bell);
+      this.chimeSwing.push(0);
+
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 1.15, 0.95),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      proxy.position.y = 0.55;
+      built.group.add(proxy);
+      this.interactMeshes.push(proxy);
+      this.interactables.push({
+        mesh: proxy,
+        label: 'Echo Chime · Lures gargoyle 1 step closer',
+        worldCenter: () => built.group.position.clone().setY(0.05),
+        getAction: () => ({ type: 'ringChime', index: idx }),
+      });
+    });
+
+    // 10. Portal Arch Pairs
+    level.portals.forEach((p) => {
+      for (const end of [p.a, p.b]) {
+        const built = buildPortalArch(this.mats);
+        const wp = this.gridToWorld(S, end, 0);
+        built.group.position.set(wp.x, 0, wp.z);
+        this.boardRoot.add(built.group);
+        this.portalRings.push(built.ring);
+      }
+    });
+
+    // 10b. Timed Trap Doors (cycling hinged iron hatch doors)
+    if (level.trapDoors) {
+      level.trapDoors.forEach((td) => {
+        const rig = buildTrapDoor(this.mats, td.period);
+        const wp = this.gridToWorld(S, td.pos, 0);
+        rig.group.position.set(wp.x, 0, wp.z);
+        const openNow = isTrapDoorOpen(td, state.moves);
+        rig.leafL.rotation.z = openNow ? 1.32 : 0;
+        rig.leafR.rotation.z = openNow ? -1.32 : 0;
+        this.boardRoot.add(rig.group);
+        this.trapDoorRigs.push(rig);
+      });
+    }
+
+    // 11. Sculpted Stone Gargoyle Hero (plus optional second gargoyle!)
+    this.gargoyleRig = buildGargoyleRig(level.archetype, this.mats, this.textures);
+    const gPos = this.gridToWorld(S, state.gargoyle, 0);
+    this.gargoyleVisualPos.copy(gPos);
+    this.gargoyleRig.group.position.copy(gPos);
+    this.gargoyleRig.group.rotation.y = dirToYaw(state.gargoyleFacing);
+    this.boardRoot.add(this.gargoyleRig.group);
+
+    if (level.secondGargoyle && state.extraGargoyles && state.extraGargoyles[0]) {
+      const ex = state.extraGargoyles[0];
+      this.secondGargoyleRig = buildGargoyleRig(ex.archetype, this.mats, this.textures);
+      const sPos = this.gridToWorld(S, ex.pos, 0);
+      this.secondGargoyleVisualPos.copy(sPos);
+      this.secondGargoyleRig.group.position.copy(sPos);
+      this.secondGargoyleRig.group.rotation.y = dirToYaw(ex.facing);
+      this.boardRoot.add(this.secondGargoyleRig.group);
+    }
+
+    this.syncStaticVisuals(state, true);
+    if (!this.isTitleMode) {
+      this.frameBoardForViewport(S);
+    }
+  }
+
+  public syncState(state: DynamicState): void {
+    this.state = state;
+    this.hintPos = null;
+    this.hintRing.visible = false;
+    this.processTurnEvents(state.lastEvent);
+    this.syncStaticVisuals(state, false);
+  }
+
+  private processTurnEvents(events: TurnEvent[]): void {
+    if (!this.level) return;
+    const S = this.level.size;
+    for (const ev of events) {
+      switch (ev.kind) {
+        case 'wallSlide': {
+          this.audio.playStoneSlide();
+          const wp = this.gridToWorld(S, ev.to, 0.08);
+          this.spawnBurst(wp, 0xc8bfb0, 8, 1.4);
+          break;
+        }
+        case 'turnstileRotate': {
+          this.audio.playGearTurn();
+          const targetIdx = ev.index;
+          if (this.turnstileAngles[targetIdx] !== undefined) {
+            this.turnstileAngles[targetIdx] -= Math.PI / 2;
+          }
+          if (ev.pushedGargoyle) {
+            this.gargoyleHopPath = [
+              this.gridToWorld(S, ev.pushedGargoyle.from, 0),
+              this.gridToWorld(S, ev.pushedGargoyle.to, 0),
+            ];
+            this.gargoyleHopProgress = 0;
+          }
+          break;
+        }
+        case 'leverToggle': {
+          this.audio.playLeverClick();
+          break;
+        }
+        case 'windGust': {
+          this.audio.playWindGust();
+          const d = DIR_DELTAS[ev.dir];
+          for (const p of ev.path) {
+            const wp = this.gridToWorld(S, p, 0.42);
+            this.spawnDirectional(wp, new THREE.Vector3(d.x * 4.5, 0.4, d.z * 4.5), 0xb7dbe8, 5);
+          }
+          if (ev.hit) this.trauma = Math.min(1, this.trauma + 0.35);
+          break;
+        }
+        case 'chimeRing': {
+          this.audio.playBellChime();
+          if (this.chimeSwing[ev.index] !== undefined) {
+            this.chimeSwing[ev.index] = 0.72;
+          }
+          const wp = this.gridToWorld(S, ev.pos, 0.14);
+          this.chimeRipple.position.set(wp.x, 0.14, wp.z);
+          this.chimeRipple.visible = true;
+          this.chimeRippleAge = 0;
+          break;
+        }
+        case 'gargoyleMove': {
+          this.audio.playGargoyleHop();
+          const pts = ev.path.map((p) => this.gridToWorld(S, p, 0));
+          if (ev.gargoyleIdx === 1) {
+            this.secondGargoyleHopPath = pts;
+            this.secondGargoyleHopProgress = 0;
+            this.secondGargoyleSquash = 1.18;
+          } else {
+            this.gargoyleHopPath = pts;
+            this.gargoyleHopProgress = 0;
+            this.gargoyleSquash = 1.18;
+          }
+          if (ev.teleported) {
+            const fp = this.gridToWorld(S, ev.teleported.from, 0.35);
+            const tp = this.gridToWorld(S, ev.teleported.to, 0.35);
+            this.spawnBurst(fp, 0x6ea0ee, 10, 1.8);
+            this.spawnBurst(tp, 0x6ea0ee, 10, 1.8);
+          }
+          break;
+        }
+        case 'dominoTrigger': {
+          this.audio.playDominoTick();
+          const wp = this.gridToWorld(S, ev.from, 0.25);
+          this.spawnBurst(wp, 0xf2bc5a, 10, 2.2);
+          break;
+        }
+        case 'trapDoorToggle': {
+          this.audio.playTrapDoorSnap();
+          break;
+        }
+        case 'slabCrack': {
+          this.audio.playSlabCrack();
+          const wp = this.gridToWorld(S, ev.pos, 0.05);
+          this.spawnBurst(wp, 0x8f8576, 12, 2.2);
+          break;
+        }
+        case 'decoyBounce': {
+          this.audio.playLeverClick();
+          const wp = this.gridToWorld(S, ev.pos, 0.12);
+          this.spawnBurst(wp, 0x4ca6a1, 10, 1.9);
+          this.trauma = Math.min(1, this.trauma + 0.28);
+          break;
+        }
+        case 'wallEject': {
+          this.audio.playWallEject();
+          const w = this.level.walls[ev.wallIndex];
+          const wp = this.wallSlotToWorld(
+            S,
+            w,
+            (w.ejectEnd ?? 'end') === 'end' ? w.slots.length - 1 : 0,
+            0.25
+          );
+          this.ejectingWalls.set(ev.wallIndex, {
+            dir: ev.dir,
+            age: 0,
+            startPos: new THREE.Vector3(wp.x, 0, wp.z),
+          });
+          this.spawnBurst(wp, 0x9da0a4, 14, 2.2);
+          this.trauma = Math.min(1, this.trauma + 0.32);
+          break;
+        }
+        case 'caught': {
+          if (ev.reason === 'crush') {
+            this.audio.playCrushCatch();
+            const wp = this.gridToWorld(S, ev.pos, 0.35);
+            this.spawnBurst(wp, 0xa8a298, 28, 3.6);
+            this.spawnBurst(wp, 0xf2a944, 14, 2.6);
+            this.trauma = Math.min(1, this.trauma + 0.95);
+          } else {
+            const wp = this.gridToWorld(S, ev.pos, 0.25);
+            this.spawnBurst(wp, 0xf2a944, 18, 2.8);
+          }
+          // Only trigger full trap-snap victory focus when ALL gargoyles on the board are caught!
+          if (this.state?.status === 'won') {
+            const hadHop = this.gargoyleHopProgress < 0.95 && this.gargoyleHopPath.length >= 2;
+            this.pendingTrapPos = ev.pos;
+            this.victoryFocusActive = true;
+            if (hadHop && ev.reason === 'trap') {
+              this.pendingTrapSnap = true;
+            } else {
+              this.triggerTrapSnap(ev.pos);
+            }
+          }
+          break;
+        }
+        case 'escaped': {
+          this.audio.playDefeat();
+          this.trauma = 0.45;
+          break;
+        }
+      }
+    }
+  }
+
+  private triggerTrapSnap(pos: GridPos): void {
+    if (!this.level) return;
+    this.pendingTrapSnap = false;
+    this.trapClosedTarget = 1;
+    this.hitstopTimer = 0.065;
+    this.trauma = 0.9;
+    this.audio.playTrapCatch();
+    const wp = this.gridToWorld(this.level.size, pos, 0.25);
+    this.spawnBurst(wp, 0xf2a944, 26, 3.4);
+    this.spawnBurst(wp, 0xbab1a2, 18, 2.5);
+  }
+
+  private syncStaticVisuals(state: DynamicState, snap: boolean): void {
+    if (!this.level) return;
+    const S = this.level.size;
+
+    // Update cracked collapsed floor slabs
+    for (let z = 0; z < S; z++) {
+      for (let x = 0; x < S; x++) {
+        const idx = tileIndex(S, x, z);
+        if (this.level.tiles[z][x] === 'cracked') {
+          this.floorMeshes[idx].visible = !state.crackedBroken[idx];
+        }
+      }
+    }
+
+    // Update sliding walls snap (normal moves animate smoothly in tick)
+    if (snap) {
+      this.level.walls.forEach((w, i) => {
+        const mesh = this.wallMeshes[i];
+        if (!mesh) return;
+        const slot = state.wallSlots[i];
+        if (slot < 0) {
+          mesh.visible = false;
+        } else {
+          mesh.visible = true;
+          mesh.rotation.set(0, 0, 0);
+          const wp = this.wallSlotToWorld(S, w, slot, 0);
+          mesh.position.set(wp.x, 0, wp.z);
+        }
+      });
+      this.level.gates.forEach((_, i) => {
+        const closed = isGateClosed(this.level!, state, i);
+        if (this.gateBlades[i]) this.gateBlades[i].position.y = closed ? 0 : -0.92;
+      });
+    }
+
+    // Update predicted gargoyle ground chevron
+    if (this.gargoyleRig) {
+      const nextDir = predictGargoyleNextDir(this.level, state);
+      this.gargoyleRig.chevron.visible = state.status === 'playing' && nextDir !== null;
+      if (nextDir !== null) {
+        this.gargoyleRig.chevron.rotation.y = 0;
+        const deltaYaw = dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
+        this.gargoyleRig.chevron.rotation.y = deltaYaw;
+      }
+    }
+  }
+
+  private spawnBurst(origin: THREE.Vector3, hex: number, count: number, speed: number): void {
+    const col = new THREE.Color(hex);
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_COUNT;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.42 + Math.random() * 0.42;
+      p.pos.copy(origin);
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.4 + Math.random() * speed;
+      p.vel.set(Math.cos(a) * r, 1.3 + Math.random() * 2.2, Math.sin(a) * r);
+      p.scale = 0.7 + Math.random() * 0.9;
+      p.rotSpeed = (Math.random() - 0.5) * 9;
+      p.color.copy(col);
+      this.particleMesh.setColorAt(
+        (this.particleCursor + PARTICLE_COUNT - 1) % PARTICLE_COUNT,
+        p.color
+      );
+    }
+    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+  }
+
+  private spawnDirectional(origin: THREE.Vector3, vel: THREE.Vector3, hex: number, count: number): void {
+    const col = new THREE.Color(hex);
+    for (let i = 0; i < count; i++) {
+      const idx = this.particleCursor;
+      const p = this.particles[idx];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_COUNT;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.35 + Math.random() * 0.25;
+      p.pos.copy(origin).addScaledVector(
+        new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.4),
+        1
+      );
+      p.vel.copy(vel).multiplyScalar(0.8 + Math.random() * 0.45);
+      p.scale = 0.6 + Math.random() * 0.55;
+      p.rotSpeed = 5;
+      p.color.copy(col);
+      this.particleMesh.setColorAt(idx, p.color);
+    }
+    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+  }
+
+  private updatePointerNDC(e: PointerEvent): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private findHitTarget(): { target: InteractTarget; point: THREE.Vector3 } | null {
+    if (this.interactMeshes.length === 0) return null;
+    this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+    const hits = this.raycaster.intersectObjects(this.interactMeshes, false);
+    if (hits.length === 0) return null;
+    const obj = hits[0].object;
+    const target = this.interactables.find((it) => it.mesh === obj);
+    if (!target) return null;
+    return { target, point: hits[0].point };
+  }
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.pointerDownPos.x = e.clientX;
+    this.pointerDownPos.y = e.clientY;
+    if (this.isTitleMode || !this.level || !this.state || this.state.status !== 'playing') return;
+    this.updatePointerNDC(e);
+    const hit = this.findHitTarget();
+    if (hit && hit.target.dragWallIndex !== undefined) {
+      const wi = hit.target.dragWallIndex;
+      const slot = this.state.wallSlots[wi];
+      if (slot >= 0) {
+        const startWorld = this.wallSlotToWorld(this.level.size, this.level.walls[wi], slot, 0);
+        this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)) {
+          this.activeWallDrag = {
+            wallIndex: wi,
+            startSlot: slot,
+            startWorld,
+            startHit: this.dragHitPt.clone(),
+            previewOffset: 0,
+            moved: false,
+          };
+          this.controls.enabled = false;
+          this.renderer.domElement.style.cursor = 'grabbing';
+        }
+      }
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (this.isTitleMode) return;
+    if (this.activeWallDrag && this.level && this.state) {
+      this.updatePointerNDC(e);
+      this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+      if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)) {
+        const wi = this.activeWallDrag.wallIndex;
+        const w = this.level.walls[wi];
+        const rawDelta =
+          w.axis === 'x'
+            ? this.dragHitPt.x - this.activeWallDrag.startHit.x
+            : this.dragHitPt.z - this.activeWallDrag.startHit.z;
+        const canPos = isActionLegal(this.level, this.state, {
+          type: 'slideWall',
+          wallIndex: wi,
+          delta: 1,
+        });
+        const canNeg = isActionLegal(this.level, this.state, {
+          type: 'slideWall',
+          wallIndex: wi,
+          delta: -1,
+        });
+        const clamped = Math.max(canNeg ? -0.92 : -0.1, Math.min(canPos ? 0.92 : 0.1, rawDelta));
+        this.activeWallDrag.previewOffset = clamped;
+        if (Math.abs(rawDelta) > 0.12) {
+          this.activeWallDrag.moved = true;
+        }
+      }
+      return;
+    }
+
+    const now = performance.now();
+    if (now - this.lastHoverCheck < 50) return;
+    this.lastHoverCheck = now;
+    this.updatePointerNDC(e);
+    const hit = this.findHitTarget();
+    if (hit) {
+      const wc = hit.target.worldCenter();
+      this.hoverRing.position.set(wc.x, 0.045, wc.z);
+      this.hoverRing.visible = true;
+      this.renderer.domElement.style.cursor = 'pointer';
+      this.callbacks.onHoverChange(hit.target.label);
+    } else {
+      this.hoverRing.visible = false;
+      this.renderer.domElement.style.cursor = 'grab';
+      this.callbacks.onHoverChange(null);
+    }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    if (this.isTitleMode) return;
+    const drag = this.activeWallDrag;
+    this.activeWallDrag = null;
+    if (drag) {
+      this.controls.enabled = true;
+      this.renderer.domElement.style.cursor = 'grab';
+      if (drag.moved && Math.abs(drag.previewOffset) >= 0.34) {
+        const delta: 1 | -1 = drag.previewOffset > 0 ? 1 : -1;
+        this.callbacks.onAction({ type: 'slideWall', wallIndex: drag.wallIndex, delta });
+        return;
+      }
+    }
+    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+    if (dist > 8) return; // Drag rotated the camera!
+    this.updatePointerNDC(e);
+    const hit = this.findHitTarget();
+    if (!hit) return;
+    const action = hit.target.getAction(hit.point);
+    if (action) {
+      this.callbacks.onAction(action);
+    }
+  };
+
+  private handlePointerCancel = (): void => {
+    if (this.activeWallDrag) {
+      this.activeWallDrag = null;
+      this.controls.enabled = true;
+      this.renderer.domElement.style.cursor = 'grab';
+    }
+  };
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.callbacks.onWebglError?.();
+  };
+
+  private handleResize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    if (this.level && !this.isTitleMode) {
+      this.frameBoardForViewport(this.level.size);
+    }
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync !== 'function') {
+      this.frameId = window.setTimeout(cb, 85);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.isDisposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (status === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.isDisposed) return;
+    const now = performance.now();
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    this.elapsed += rawDt;
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
+    } else {
+      this.updateSimulation(rawDt);
+    }
+
+    // Subtle decaying camera shake on trap catch / wind hit
+    if (this.trauma > 0.001) {
+      const shake = this.trauma * this.trauma * 0.16;
+      this.controls.target.set(
+        this.baseTarget.x + (Math.random() - 0.5) * shake,
+        this.baseTarget.y + (Math.random() - 0.5) * shake,
+        this.baseTarget.z + (Math.random() - 0.5) * shake
+      );
+      this.trauma = Math.max(0, this.trauma - rawDt * 1.9);
+    } else {
+      this.controls.target.copy(this.baseTarget);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private updateSimulation(dt: number): void {
+    // 1. Camera orbit on title screen OR damped quarter-turn rotation snap
+    if (this.isTitleMode) {
+      this.titleAzimuth += dt * 0.16;
+      const dist = this.level ? this.level.size * 1.95 + 3.2 : 11.2;
+      this.camera.position.set(
+        Math.sin(this.titleAzimuth) * dist * 0.82,
+        dist * 0.62,
+        Math.cos(this.titleAzimuth) * dist * 0.82
+      );
+      this.camera.lookAt(0, 0.25, 0);
+    } else if (this.targetAzimuth !== null) {
+      const curAz = this.controls.getAzimuthalAngle();
+      const dist = this.camera.position.distanceTo(this.baseTarget);
+      const polar = this.controls.getPolarAngle();
+      const nextAz = THREE.MathUtils.damp(curAz, this.targetAzimuth, 10, dt);
+      const sinP = Math.sin(polar);
+      this.camera.position.set(
+        this.baseTarget.x + Math.sin(nextAz) * dist * sinP,
+        this.baseTarget.y + Math.cos(polar) * dist,
+        this.baseTarget.z + Math.cos(nextAz) * dist * sinP
+      );
+      if (Math.abs(nextAz - this.targetAzimuth) < 0.008) {
+        this.targetAzimuth = null;
+      }
+      this.controls.update();
+    } else {
+      this.controls.update();
+    }
+
+    // 2. Animate brazier flames & portal rings & ambient spires
+    for (let i = 0; i < this.brazierFlames.length; i++) {
+      const f = this.brazierFlames[i];
+      const s = 0.9 + Math.sin(this.elapsed * 6.5 + i * 1.7) * 0.14;
+      f.scale.set(s, s * 1.15, s);
+      f.rotation.y += dt * 1.1;
+    }
+    for (const r of this.portalRings) {
+      r.rotation.z += dt * 1.8;
+    }
+
+    // 3. Smoothly animate board mechanisms
+    if (this.level && this.state) {
+      const S = this.level.size;
+
+      // Sliding stone walls (including ejecting tumble off the board edge!)
+      this.level.walls.forEach((w, i) => {
+        const mesh = this.wallMeshes[i];
+        if (!mesh) return;
+        const eject = this.ejectingWalls.get(i);
+        if (eject) {
+          eject.age += dt;
+          const ed = DIR_DELTAS[eject.dir];
+          const t = eject.age;
+          mesh.position.x = eject.startPos.x + ed.x * (t * 2.8);
+          mesh.position.z = eject.startPos.z + ed.z * (t * 2.8);
+          mesh.position.y = Math.min(0, -Math.pow(Math.max(0, t - 0.08), 2) * 16.5);
+          // Tip smoothly over the courtyard rim as it tumbles off
+          const tip = Math.min(1.5, Math.max(0, t - 0.04) * 3.2);
+          mesh.rotation.x = ed.z * tip;
+          mesh.rotation.z = -ed.x * tip;
+          if (t > 1.1) {
+            mesh.visible = false;
+            this.ejectingWalls.delete(i);
+          }
+          return;
+        }
+        const slot = this.state!.wallSlots[i];
+        if (slot < 0) {
+          mesh.visible = false;
+          return;
+        }
+        mesh.visible = true;
+        mesh.rotation.set(0, 0, 0);
+        if (this.activeWallDrag && this.activeWallDrag.wallIndex === i) {
+          const base = this.activeWallDrag.startWorld;
+          const off = this.activeWallDrag.previewOffset;
+          mesh.position.x = base.x + (w.axis === 'x' ? off : 0);
+          mesh.position.z = base.z + (w.axis === 'z' ? off : 0);
+          mesh.position.y = 0.025;
+        } else {
+          const target = this.wallSlotToWorld(S, w, slot, 0);
+          mesh.position.x = THREE.MathUtils.damp(mesh.position.x, target.x, 12, dt);
+          mesh.position.z = THREE.MathUtils.damp(mesh.position.z, target.z, 12, dt);
+          mesh.position.y = THREE.MathUtils.damp(mesh.position.y, 0, 14, dt);
+        }
+      });
+
+      // Gently pull camera focus toward the trap during the victory admiration beat
+      if (this.victoryFocusActive && this.pendingTrapPos) {
+        const tp = this.gridToWorld(S, this.pendingTrapPos, 0.35);
+        this.baseTarget.x = THREE.MathUtils.damp(this.baseTarget.x, tp.x * 0.45, 3.2, dt);
+        this.baseTarget.z = THREE.MathUtils.damp(this.baseTarget.z, tp.z * 0.45, 3.2, dt);
+        this.baseTarget.y = THREE.MathUtils.damp(this.baseTarget.y, 0.35, 3.2, dt);
+      }
+
+      // Turnstiles
+      this.level.turnstiles.forEach((_, i) => {
+        const mesh = this.turnstileMeshes[i];
+        const target = this.turnstileAngles[i] ?? 0;
+        if (mesh) {
+          mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, target, 10, dt);
+        }
+      });
+
+      // Retractable Gates
+      this.level.gates.forEach((_, i) => {
+        const blades = this.gateBlades[i];
+        if (!blades) return;
+        const closed = isGateClosed(this.level!, this.state!, i);
+        blades.position.y = THREE.MathUtils.damp(blades.position.y, closed ? 0 : -0.94, 11, dt);
+      });
+
+      // Levers
+      this.level.levers.forEach((l, i) => {
+        const handle = this.leverHandles[i];
+        if (!handle) return;
+        const angle = this.state!.leverToggles[l.channel] ? 0.55 : -0.55;
+        handle.rotation.x = THREE.MathUtils.damp(handle.rotation.x, angle, 12, dt);
+      });
+
+      // Pressure Plates (supports multi-tile walls, twin gargoyles, and ignores ejected walls)
+      this.level.plates.forEach((p, i) => {
+        const pad = this.platePads[i];
+        if (!pad) return;
+        let pressed = !this.state!.primaryCaught && samePos(this.state!.gargoyle, p.pos);
+        if (!pressed && this.state!.extraGargoyles) {
+          for (const ex of this.state!.extraGargoyles) {
+            if (!ex.caught && samePos(ex.pos, p.pos)) {
+              pressed = true;
+              break;
+            }
+          }
+        }
+        if (!pressed) {
+          outer: for (let wi = 0; wi < this.level!.walls.length; wi++) {
+            const cells = getWallCells(this.level!.walls[wi], this.state!.wallSlots[wi]);
+            for (const c of cells) {
+              if (samePos(c, p.pos)) {
+                pressed = true;
+                break outer;
+              }
+            }
+          }
+        }
+        pad.position.y = THREE.MathUtils.damp(pad.position.y, pressed ? 0.015 : 0.055, 16, dt);
+      });
+
+      // Timed Trap Doors (swing open/closed + update glowing cycle pips)
+      if (this.level.trapDoors) {
+        this.level.trapDoors.forEach((td, i) => {
+          const rig = this.trapDoorRigs[i];
+          if (!rig) return;
+          const openNow = isTrapDoorOpen(td, this.state!.moves);
+          rig.leafL.rotation.z = THREE.MathUtils.damp(rig.leafL.rotation.z, openNow ? 1.32 : 0, 12, dt);
+          rig.leafR.rotation.z = THREE.MathUtils.damp(rig.leafR.rotation.z, openNow ? -1.32 : 0, 12, dt);
+          const phase = (this.state!.moves + td.offset) % Math.max(2, td.period);
+          rig.pips.forEach((pip, pi) => {
+            const m = pip.material as THREE.MeshStandardMaterial;
+            const lit = openNow || pi === phase;
+            m.emissiveIntensity = lit ? (openNow ? 2.1 : 1.0) : 0.1;
+          });
+        });
+      }
+
+      // Chime bell swing
+      this.chimeBells.forEach((bell, i) => {
+        const amp = this.chimeSwing[i] ?? 0;
+        if (amp > 0.005) {
+          this.chimeSwing[i] = Math.max(0, amp - dt * 1.15);
+          bell.rotation.x = Math.sin(this.elapsed * 18) * amp;
+        } else {
+          bell.rotation.x = THREE.MathUtils.damp(bell.rotation.x, 0, 10, dt);
+        }
+      });
+
+      // Chime ripple expansion
+      if (this.chimeRipple.visible) {
+        this.chimeRippleAge += dt;
+        const t = this.chimeRippleAge / 0.7;
+        if (t >= 1) {
+          this.chimeRipple.visible = false;
+        } else {
+          const s = 0.6 + t * 4.5;
+          this.chimeRipple.scale.set(s, s, 1);
+          (this.chimeRipple.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.75;
+        }
+      }
+
+      // Hint ring pulse (smooth scale only — no distracting dot!)
+      if (this.hintRing.visible && this.hintPos) {
+        const hs = 1 + Math.sin(this.elapsed * 4.2) * 0.08;
+        this.hintRing.scale.set(hs, hs, 1);
+      }
+
+      // Trap jaws snap shut when caught!
+      if (this.trapRig) {
+        this.trapClosedCurrent = THREE.MathUtils.damp(
+          this.trapClosedCurrent,
+          this.trapClosedTarget,
+          12,
+          dt
+        );
+        const closed = this.trapClosedCurrent;
+        for (const jaw of this.trapRig.jaws) {
+          jaw.rotation.x = THREE.MathUtils.lerp(1.48, 0.06, closed);
+          jaw.scale.setScalar(THREE.MathUtils.lerp(0.38, 1.0, closed));
+        }
+        this.trapRig.runeRing.rotation.z += dt * 0.4;
+      }
+
+      // Gargoyle hopping animation & lively idle breathing
+      if (this.gargoyleRig) {
+        if (this.gargoyleHopProgress < 1 && this.gargoyleHopPath.length >= 2) {
+          this.gargoyleHopProgress = Math.min(1, this.gargoyleHopProgress + dt * 3.8);
+          const segCount = this.gargoyleHopPath.length - 1;
+          const scaled = this.gargoyleHopProgress * segCount;
+          const idx = Math.min(segCount - 1, Math.floor(scaled));
+          const localT = scaled - idx;
+          const from = this.gargoyleHopPath[idx];
+          const to = this.gargoyleHopPath[idx + 1];
+          this.gargoyleVisualPos.lerpVectors(from, to, localT);
+          const hopY = Math.sin(localT * Math.PI) * 0.55;
+          this.gargoyleRig.group.position.set(
+            this.gargoyleVisualPos.x,
+            hopY,
+            this.gargoyleVisualPos.z
+          );
+          if (this.gargoyleHopProgress >= 1) {
+            this.gargoyleSquash = 0.82;
+            if (this.pendingTrapSnap && this.pendingTrapPos) {
+              this.triggerTrapSnap(this.pendingTrapPos);
+            }
+          }
+        } else {
+          const target = this.gridToWorld(S, this.state.gargoyle, 0);
+          this.gargoyleRig.group.position.x = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.x,
+            target.x,
+            14,
+            dt
+          );
+          this.gargoyleRig.group.position.z = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.z,
+            target.z,
+            14,
+            dt
+          );
+          this.gargoyleRig.group.position.y = THREE.MathUtils.damp(
+            this.gargoyleRig.group.position.y,
+            0,
+            14,
+            dt
+          );
+        }
+
+        // Smooth facing + chevron alignment
+        const desiredYaw = dirToYaw(this.state.gargoyleFacing);
+        this.gargoyleRig.group.rotation.y = THREE.MathUtils.damp(
+          this.gargoyleRig.group.rotation.y,
+          desiredYaw,
+          10,
+          dt
+        );
+        const nextDir = predictGargoyleNextDir(this.level, this.state);
+        this.gargoyleRig.chevron.visible =
+          !this.isTitleMode && this.state.status === 'playing' && nextDir !== null;
+        if (nextDir !== null) {
+          this.gargoyleRig.chevron.rotation.y =
+            dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
+        }
+
+        // Idle breathing, squash-and-stretch, wing flex, subtle head scan
+        this.gargoyleSquash = THREE.MathUtils.damp(this.gargoyleSquash, 1, 11, dt);
+        const breath = 1 + Math.sin(this.elapsed * 2.4) * 0.028;
+        this.gargoyleRig.body.scale.set(
+          1 / Math.sqrt(this.gargoyleSquash),
+          this.gargoyleSquash * breath,
+          1 / Math.sqrt(this.gargoyleSquash)
+        );
+        const isTrapped =
+          (this.state.status === 'won' && !this.pendingTrapSnap) || Boolean(this.state.primaryCaught);
+        const flap =
+          this.gargoyleHopProgress < 1
+            ? Math.sin(this.elapsed * 24) * 0.5
+            : isTrapped
+              ? Math.sin(this.elapsed * 16) * 0.28
+              : Math.sin(this.elapsed * 1.9) * 0.07;
+        this.gargoyleRig.wingL.rotation.z = -0.25 - flap;
+        this.gargoyleRig.wingR.rotation.z = 0.25 + flap;
+        this.gargoyleRig.head.rotation.y = isTrapped
+          ? Math.sin(this.elapsed * 9.5) * 0.42
+          : Math.sin(this.elapsed * 1.4) * 0.14;
+        if (isTrapped) {
+          this.gargoyleRig.body.rotation.y = Math.sin(this.elapsed * 14) * 0.09;
+        } else {
+          this.gargoyleRig.body.rotation.y = 0;
+        }
+        // Hide caught primary if caught early while secondary is still active
+        const primaryDoneEarly = Boolean(this.state.primaryCaught) && this.state.status === 'playing';
+        const targetSc = primaryDoneEarly ? 0.001 : 1.0;
+        this.gargoyleRig.group.scale.setScalar(
+          THREE.MathUtils.damp(this.gargoyleRig.group.scale.x, targetSc, 8, dt)
+        );
+      }
+
+      // Secondary Gargoyle animation (on multi-gargoyle levels!)
+      if (this.secondGargoyleRig && this.state.extraGargoyles && this.state.extraGargoyles[0]) {
+        const ex = this.state.extraGargoyles[0];
+        if (this.secondGargoyleHopProgress < 1 && this.secondGargoyleHopPath.length >= 2) {
+          this.secondGargoyleHopProgress = Math.min(1, this.secondGargoyleHopProgress + dt * 3.8);
+          const segCount = this.secondGargoyleHopPath.length - 1;
+          const scaled = this.secondGargoyleHopProgress * segCount;
+          const idx = Math.min(segCount - 1, Math.floor(scaled));
+          const localT = scaled - idx;
+          this.secondGargoyleVisualPos.lerpVectors(
+            this.secondGargoyleHopPath[idx],
+            this.secondGargoyleHopPath[idx + 1],
+            localT
+          );
+          this.secondGargoyleRig.group.position.set(
+            this.secondGargoyleVisualPos.x,
+            Math.sin(localT * Math.PI) * 0.55,
+            this.secondGargoyleVisualPos.z
+          );
+          if (this.secondGargoyleHopProgress >= 1) this.secondGargoyleSquash = 0.82;
+        } else {
+          const t2 = this.gridToWorld(S, ex.pos, 0);
+          this.secondGargoyleRig.group.position.x = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.x,
+            t2.x,
+            14,
+            dt
+          );
+          this.secondGargoyleRig.group.position.z = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.z,
+            t2.z,
+            14,
+            dt
+          );
+          this.secondGargoyleRig.group.position.y = THREE.MathUtils.damp(
+            this.secondGargoyleRig.group.position.y,
+            0,
+            14,
+            dt
+          );
+        }
+        this.secondGargoyleRig.group.rotation.y = THREE.MathUtils.damp(
+          this.secondGargoyleRig.group.rotation.y,
+          dirToYaw(ex.facing),
+          10,
+          dt
+        );
+        const nd2 = predictGargoyleNextDir(this.level, this.state, 1);
+        this.secondGargoyleRig.chevron.visible =
+          !this.isTitleMode && this.state.status === 'playing' && !ex.caught && nd2 !== null;
+        if (nd2 !== null) {
+          this.secondGargoyleRig.chevron.rotation.y =
+            dirToYaw(nd2) - this.secondGargoyleRig.group.rotation.y;
+        }
+        this.secondGargoyleSquash = THREE.MathUtils.damp(this.secondGargoyleSquash, 1, 11, dt);
+        const b2 = 1 + Math.sin(this.elapsed * 2.7 + 1.2) * 0.028;
+        this.secondGargoyleRig.body.scale.set(
+          1 / Math.sqrt(this.secondGargoyleSquash),
+          this.secondGargoyleSquash * b2,
+          1 / Math.sqrt(this.secondGargoyleSquash)
+        );
+        const sSc = ex.caught && this.state.status === 'playing' ? 0.001 : 1.0;
+        this.secondGargoyleRig.group.scale.setScalar(
+          THREE.MathUtils.damp(this.secondGargoyleRig.group.scale.x, sSc, 8, dt)
+        );
+      }
+    }
+
+    // 3b. Animate atmosphere: falling rain, drifting dust motes, and rising crackling embers
+    if (this.rainLines && this.rainActive && this.rainSeeds) {
+      const posAttr = this.rainLines.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const count = arr.length / 6;
+      for (let i = 0; i < count; i++) {
+        this.rainSeeds[i * 3 + 1] -= dt * 13.5;
+        if (this.rainSeeds[i * 3 + 1] < -1.0) {
+          this.rainSeeds[i * 3 + 1] = 10.5 + Math.random() * 2.5;
+        }
+        const rx = this.rainSeeds[i * 3];
+        const ry = this.rainSeeds[i * 3 + 1];
+        const rz = this.rainSeeds[i * 3 + 2];
+        arr[i * 6] = rx;
+        arr[i * 6 + 1] = ry;
+        arr[i * 6 + 2] = rz;
+        arr[i * 6 + 3] = rx - 0.12;
+        arr[i * 6 + 4] = ry - 0.62;
+        arr[i * 6 + 5] = rz + 0.08;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    if (this.dustPoints && this.dustPhases) {
+      const dAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = dAttr.array as Float32Array;
+      const count = arr.length / 3;
+      for (let i = 0; i < count; i++) {
+        const ph = this.dustPhases[i * 2];
+        const spd = this.dustPhases[i * 2 + 1];
+        arr[i * 3] += Math.sin(this.elapsed * 0.45 * spd + ph) * dt * 0.16;
+        arr[i * 3 + 1] += Math.cos(this.elapsed * 0.35 * spd + ph) * dt * 0.08;
+        arr[i * 3 + 2] += Math.cos(this.elapsed * 0.4 * spd + ph * 1.3) * dt * 0.14;
+      }
+      dAttr.needsUpdate = true;
+    }
+
+    if (this.emberPoints && this.emberLife && this.emberCornerIdx && this.emberCorners.length === 4) {
+      const eAttr = this.emberPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = eAttr.array as Float32Array;
+      const count = arr.length / 3;
+      for (let i = 0; i < count; i++) {
+        this.emberLife[i] += dt * (0.42 + (i % 5) * 0.09);
+        if (this.emberLife[i] >= 1) this.emberLife[i] -= 1;
+        const t = this.emberLife[i];
+        const c = this.emberCorners[this.emberCornerIdx[i]];
+        arr[i * 3] = c.x + Math.sin(this.elapsed * 3.1 + i * 2.1) * (0.14 + t * 0.36);
+        arr[i * 3 + 1] = c.y + t * 2.8;
+        arr[i * 3 + 2] = c.z + Math.cos(this.elapsed * 2.7 + i * 1.7) * (0.14 + t * 0.32);
+      }
+      eAttr.needsUpdate = true;
+    }
+
+    // 4. Pooled particle ring buffer update
+    let anyActive = false;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.particleMesh.setMatrixAt(i, _mat4);
+        anyActive = true;
+        continue;
+      }
+      anyActive = true;
+      p.vel.y -= 5.8 * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      const t = 1 - p.life / p.maxLife;
+      const sc = p.scale * t;
+      _euler.set(p.life * p.rotSpeed, p.life * p.rotSpeed * 0.8, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(sc, sc, sc);
+      _mat4.compose(p.pos, _quat, _scale);
+      this.particleMesh.setMatrixAt(i, _mat4);
+    }
+    if (anyActive) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  public dispose(): void {
+    this.isDisposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.resizeObserver.disconnect();
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointermove', this.handlePointerMove);
+    dom.removeEventListener('pointerup', this.handlePointerUp);
+    dom.removeEventListener('pointercancel', this.handlePointerCancel);
+    dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.controls.dispose();
+    this.gargoyleRig?.dispose();
+    this.secondGargoyleRig?.dispose();
+    this.ambientDotTex?.dispose();
+    this.rainLines?.geometry.dispose();
+    (this.rainLines?.material as THREE.Material | undefined)?.dispose();
+    this.dustPoints?.geometry.dispose();
+    (this.dustPoints?.material as THREE.Material | undefined)?.dispose();
+    this.emberPoints?.geometry.dispose();
+    (this.emberPoints?.material as THREE.Material | undefined)?.dispose();
+    this.mats.dispose();
+    this.textures.dispose();
+    this.audio.dispose();
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}
