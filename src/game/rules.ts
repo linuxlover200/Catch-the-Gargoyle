@@ -886,10 +886,10 @@ export function isActionLegal(
       return Boolean(level.levers[action.index]);
     }
     case 'fireVent': {
-      return Boolean(level.vents[action.index]) && state.windCooldowns[action.index] <= 0;
+      return Boolean(level.vents[action.index]);
     }
     case 'ringChime': {
-      return Boolean(level.chimes[action.index]) && state.chimeCooldowns[action.index] <= 0;
+      return Boolean(level.chimes[action.index]);
     }
   }
 }
@@ -930,7 +930,7 @@ function fireWindVentInternal(
 ): void {
   const v = level.vents[ventIndex];
   if (!v) return;
-  if (setCooldown) state.windCooldowns[ventIndex] = 1;
+  if (setCooldown) state.windCooldowns[ventIndex] = 0;
   const d = DIR_DELTAS[v.dir];
   const lanePath: GridPos[] = [];
   let hitIdx = -1;
@@ -1165,7 +1165,7 @@ export function applyPlayerAction(
     }
     case 'ringChime': {
       const c = level.chimes[action.index];
-      state.chimeCooldowns[action.index] = 1;
+      state.chimeCooldowns[action.index] = 0;
       state.bellLureTarget = { ...c.pos };
       events.push({ kind: 'chimeRing', index: action.index, pos: c.pos });
       break;

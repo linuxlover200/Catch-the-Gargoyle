@@ -1057,55 +1057,36 @@ export class CatchTheGargoyleScene {
       });
     }
 
-    // 10d. Colored inlaid rune tether strips linking levers/plates -> gates, plus arched golden domino arcs
+    // 10d. Color-coded link badges on linked levers/plates and their targets (replaces cluttering tether lines)
     const tethers = new THREE.Group();
     const channelHex: [number, number] = [0xe6a84c, 0x56b9a0];
-    const addFloorSegment = (
-      x1: number,
-      z1: number,
-      x2: number,
-      z2: number,
-      mat: THREE.MeshBasicMaterial
-    ) => {
-      const len = Math.hypot(x2 - x1, z2 - z1);
-      if (len < 0.01) return;
-      const horiz = Math.abs(x2 - x1) >= Math.abs(z2 - z1);
-      const geo = new THREE.BoxGeometry(horiz ? len + 0.055 : 0.055, 0.014, horiz ? 0.055 : len + 0.055);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set((x1 + x2) * 0.5, 0.012, (z1 + z2) * 0.5);
-      tethers.add(mesh);
-    };
-    const addFloorConduit = (from: GridPos, to: GridPos, colorHex: number) => {
-      const a = this.gridToWorld(S, from, 0.012);
-      const b = this.gridToWorld(S, to, 0.012);
+    const dominoPalette = [0xf472b6, 0x60a5fa, 0xa78bfa, 0xfb923c, 0x34d399, 0xfacc15];
+    const addLinkBadge = (pos: GridPos, colorHex: number, radius: number, y: number) => {
+      const world = this.gridToWorld(S, pos, y);
+      const geo = new THREE.RingGeometry(radius * 0.72, radius, 28);
+      geo.rotateX(-Math.PI / 2);
       const mat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.58,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
       });
-      addFloorSegment(a.x, a.z, b.x, a.z, mat);
-      addFloorSegment(b.x, a.z, b.x, b.z, mat);
+      const ring = new THREE.Mesh(geo, mat);
+      ring.position.set(world.x, y, world.z);
+      tethers.add(ring);
     };
-    const addDominoArc = (from: GridPos, to: GridPos) => {
-      const a = this.gridToWorld(S, from, 0.14);
-      const b = this.gridToWorld(S, to, 0.24);
-      const ctrl = new THREE.Vector3(
-        (a.x + b.x) * 0.5,
-        Math.max(0.76, a.distanceTo(b) * 0.3),
-        (a.z + b.z) * 0.5
-      );
-      const curve = new THREE.QuadraticBezierCurve3(a, ctrl, b);
-      const geo = new THREE.TubeGeometry(curve, 22, 0.019, 6, false);
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffd06e,
-        transparent: true,
-        opacity: 0.72,
-      });
-      tethers.add(new THREE.Mesh(geo, mat));
+    let dominoColorIdx = 0;
+    const markDominoPair = (from: GridPos, to: GridPos) => {
+      const color = dominoPalette[dominoColorIdx % dominoPalette.length];
+      dominoColorIdx++;
+      addLinkBadge(from, color, 0.34, 0.032);
+      addLinkBadge(to, color, 0.42, 0.032);
     };
     for (const lv of level.levers) {
-      for (const gt of level.gates) {
-        if (gt.channel === lv.channel) addFloorConduit(lv.pos, gt.pos, channelHex[lv.channel]);
+      const chColor = channelHex[lv.channel];
+      const hasLinkedGate = level.gates.some((gt) => gt.channel === lv.channel);
+      if (hasLinkedGate) {
+        addLinkBadge(lv.pos, chColor, 0.42, 0.024);
       }
       if (lv.triggers) {
         for (const link of lv.triggers) {
@@ -1115,13 +1096,15 @@ export class CatchTheGargoyleScene {
               : link.type === 'ringChime'
                 ? level.chimes[link.index]?.pos
                 : level.turnstiles[link.index]?.pos;
-          if (target) addDominoArc(lv.pos, target);
+          if (target) markDominoPair(lv.pos, target);
         }
       }
     }
     for (const pl of level.plates) {
-      for (const gt of level.gates) {
-        if (gt.channel === pl.channel) addFloorConduit(pl.pos, gt.pos, channelHex[pl.channel]);
+      const chColor = channelHex[pl.channel];
+      const hasLinkedGate = level.gates.some((gt) => gt.channel === pl.channel);
+      if (hasLinkedGate) {
+        addLinkBadge(pl.pos, chColor, 0.44, 0.024);
       }
       if (pl.triggers) {
         for (const link of pl.triggers) {
@@ -1131,9 +1114,12 @@ export class CatchTheGargoyleScene {
               : link.type === 'ringChime'
                 ? level.chimes[link.index]?.pos
                 : level.turnstiles[link.index]?.pos;
-          if (target) addDominoArc(pl.pos, target);
+          if (target) markDominoPair(pl.pos, target);
         }
       }
+    }
+    for (const gt of level.gates) {
+      addLinkBadge(gt.pos, channelHex[gt.channel], 0.44, 0.024);
     }
     if (tethers.children.length > 0) {
       this.tetherGroup = tethers;
