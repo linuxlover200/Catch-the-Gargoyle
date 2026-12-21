@@ -405,6 +405,7 @@ export default function App() {
         if (w && canWallEjectOnDelta(w, curSlot, act.delta)) {
           return 'Hint: Slide the glowing wall off the edge chute';
         }
+        return 'Hint: Drag the wall to its highlighted track position';
       }
       return 'Hint: Tap the glowing amber mechanism';
     };

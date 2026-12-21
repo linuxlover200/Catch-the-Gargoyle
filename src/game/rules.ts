@@ -216,7 +216,7 @@ export function createInitialState(level: LevelDef): DynamicState {
     turnstileDirs: level.turnstiles.map((t) => t.initialDir),
     leverToggles: [false, false],
     channelClosedOverride: [false, false],
-    portalActive: level.portals.map(() => true),
+    portalActive: level.portals.map((portal) => portal.initiallyActive ?? true),
     crackedBroken: new Array(level.size * level.size).fill(false),
     moves: 0,
     status: 'playing',

@@ -683,7 +683,13 @@ export class CatchTheGargoyleScene {
     if (action.type === 'slideWall') {
       const slot = this.state.wallSlots[action.wallIndex];
       const w = this.level.walls[action.wallIndex];
-      pos = slot >= 0 ? w.slots[slot] : null;
+      const targetSlot = slot + action.delta;
+      pos =
+        slot < 0
+          ? null
+          : targetSlot >= 0 && targetSlot < w.slots.length
+            ? w.slots[targetSlot]
+            : w.slots[slot];
     } else if (action.type === 'rotateTurnstile') {
       pos = this.level.turnstiles[action.index].pos;
     } else if (action.type === 'toggleLever') {
@@ -1222,6 +1228,8 @@ export class CatchTheGargoyleScene {
     this.gargoyleVisualPos.copy(gPos);
     this.gargoyleRig.group.position.copy(gPos);
     this.gargoyleRig.group.rotation.y = dirToYaw(state.gargoyleFacing);
+    this.gargoyleRig.group.remove(this.gargoyleRig.chevron);
+    this.boardRoot.add(this.gargoyleRig.chevron);
     this.boardRoot.add(this.gargoyleRig.group);
 
     if (level.secondGargoyle && state.extraGargoyles && state.extraGargoyles[0]) {
@@ -1231,6 +1239,8 @@ export class CatchTheGargoyleScene {
       this.secondGargoyleVisualPos.copy(sPos);
       this.secondGargoyleRig.group.position.copy(sPos);
       this.secondGargoyleRig.group.rotation.y = dirToYaw(ex.facing);
+      this.secondGargoyleRig.group.remove(this.secondGargoyleRig.chevron);
+      this.boardRoot.add(this.secondGargoyleRig.chevron);
       this.boardRoot.add(this.secondGargoyleRig.group);
     }
 
@@ -1927,9 +1937,12 @@ export class CatchTheGargoyleScene {
       const nextDir = predictGargoyleNextDir(this.level, state);
       this.gargoyleRig.chevron.visible = state.status === 'playing' && nextDir !== null;
       if (nextDir !== null) {
-        this.gargoyleRig.chevron.rotation.y = 0;
-        const deltaYaw = dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
-        this.gargoyleRig.chevron.rotation.y = deltaYaw;
+        this.gargoyleRig.chevron.position.set(
+          this.gargoyleRig.group.position.x,
+          0,
+          this.gargoyleRig.group.position.z
+        );
+        this.gargoyleRig.chevron.rotation.y = dirToYaw(nextDir);
       }
     }
   }
@@ -2638,8 +2651,12 @@ export class CatchTheGargoyleScene {
           this.state.status === 'playing' &&
           nextDir !== null;
         if (nextDir !== null) {
-          this.gargoyleRig.chevron.rotation.y =
-            dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
+          this.gargoyleRig.chevron.position.set(
+            this.gargoyleRig.group.position.x,
+            0,
+            this.gargoyleRig.group.position.z
+          );
+          this.gargoyleRig.chevron.rotation.y = dirToYaw(nextDir);
         }
 
         // Idle breathing, squash-and-stretch, wing flex, subtle head scan
@@ -2813,8 +2830,12 @@ export class CatchTheGargoyleScene {
           !ex.caught &&
           nd2 !== null;
         if (nd2 !== null) {
-          this.secondGargoyleRig.chevron.rotation.y =
-            dirToYaw(nd2) - this.secondGargoyleRig.group.rotation.y;
+          this.secondGargoyleRig.chevron.position.set(
+            this.secondGargoyleRig.group.position.x,
+            0,
+            this.secondGargoyleRig.group.position.z
+          );
+          this.secondGargoyleRig.chevron.rotation.y = dirToYaw(nd2);
         }
         this.secondGargoyleSquash = THREE.MathUtils.damp(this.secondGargoyleSquash, 1, 11, dt);
         const b2 = 1 + Math.sin(this.elapsed * 2.7 + 1.2) * 0.028;

@@ -83,6 +83,7 @@ export interface PortalPairDef {
   a: GridPos;
   b: GridPos;
   color?: GateChannel;
+  initiallyActive?: boolean;
 }
 
 export interface SpringDef {

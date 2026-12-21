@@ -6,7 +6,9 @@ import {
   calculateStars,
   createInitialState,
   getWallCells,
+  isActionLegal,
   isGateClosed,
+  listLegalActions,
   predictGargoyleNextDir,
   reflectWindDir,
 } from './rules';
@@ -118,13 +120,14 @@ test('one lever can toggle multiple color-coded portal pairs', () => {
     ],
   });
   level.portals.push(
-    { id: 'p0', a: { x: 1, z: 4 }, b: { x: 4, z: 4 }, color: 0 },
-    { id: 'p1', a: { x: 1, z: 3 }, b: { x: 4, z: 3 }, color: 1 }
+    { id: 'p0', a: { x: 1, z: 4 }, b: { x: 4, z: 4 }, color: 0, initiallyActive: false },
+    { id: 'p1', a: { x: 1, z: 3 }, b: { x: 4, z: 3 }, color: 1, initiallyActive: false }
   );
   const s0 = createInitialState(level);
+  assert.deepEqual(s0.portalActive, [false, false]);
   const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
   assert.ok(s1);
-  assert.deepEqual(s1.portalActive, [false, false]);
+  assert.deepEqual(s1.portalActive, [true, true]);
   assert.ok(s1.lastEvent.some((ev) => ev.kind === 'dominoTrigger'));
 });
 
@@ -280,10 +283,17 @@ test('sliding wall can move multiple slots along its track in one turn', () => {
     initialSlot: 0,
   });
   const s0 = createInitialState(level);
-  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 3 });
+  const action = { type: 'slideWall', wallIndex: 0, delta: 3 } as const;
+  assert.ok(listLegalActions(level, s0).some((candidate) =>
+    candidate.type === 'slideWall' && candidate.wallIndex === 0 && candidate.delta === 3
+  ));
+  const s1 = applyPlayerAction(level, s0, action);
   assert.ok(s1);
   assert.equal(s1.wallSlots[0], 3);
   assert.equal(s1.moves, 1);
+
+  level.tiles[3][2] = 'pillar';
+  assert.equal(isActionLegal(level, s0, action), false);
 });
 
 test('ejectable wall can be pushed off the board rim, emitting wallEject and clearing tiles', () => {

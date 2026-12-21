@@ -1240,6 +1240,7 @@ function buildRandomCandidate(
       levers[0].triggers = [{ type: 'rotateTurnstile', index: 0 }];
     }
     if (levers.length > 0 && portals.length > 0) {
+      for (const portal of portals) portal.initiallyActive = false;
       levers[0].triggers = [
         ...(levers[0].triggers ?? []),
         ...portals.map((_, index) => ({ type: 'togglePortal' as const, index })),

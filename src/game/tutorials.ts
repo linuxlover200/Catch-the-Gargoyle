@@ -158,8 +158,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Domino Chain',
     category: 'mechanism',
     accent: '#ffd06e',
-    summary: 'Any lever or pressure plate automatically activates every gate, bell, wind vent, or turnstile that shares its color.',
-    tip: 'A teal lever toggles teal gates and rings teal bells—no floor lines needed.',
+    summary: 'Levers and pressure plates activate linked gates, bells, wind vents, turnstiles, and portal pairs.',
+    tip: 'A lever can trigger several portal pairs at once as part of its domino chain.',
   },
   springLauncher: {
     id: 'springLauncher',
