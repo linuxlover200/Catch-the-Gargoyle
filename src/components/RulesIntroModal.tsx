@@ -163,7 +163,7 @@ export function RulesIntroModal({
               </div>
 
               <div className="rounded-md border border-[#c4baa8]/15 bg-[#151a21] px-3.5 py-2.5 text-[11px] text-[#afa89a]">
-                <strong className="text-[#e6dfd1]">Controls:</strong> Tap mechanisms · Drag walls along rails · Drag background to rotate · Pinch/scroll to zoom · <span className="text-[#e6be72]">Undo</span>, <span className="text-[#e6be72]">Hint</span>, and <span className="text-[#e6be72]">Custom</span> are always one tap away.
+                <strong className="text-[#e6dfd1]">Controls:</strong> Tap mechanisms · Drag walls along rails · Drag background to rotate · Pinch/scroll to zoom · <span className="text-[#e6be72]">Preview</span>, <span className="text-[#e6be72]">Hint</span>, and <span className="text-[#e6be72]">Custom</span> are always one tap away.
               </div>
             </>
           )}

@@ -165,6 +165,7 @@ export class CatchTheGargoyleScene {
   private previewGroup = new THREE.Group();
   private previewBefore: DynamicState | null = null;
   private previewAfter: DynamicState | null = null;
+  private previewTurnstileDeltas: number[] = [];
   private previewBeacons: THREE.Mesh[] = [];
   private previewGhosts: THREE.Group[] = [];
   private snareRings: [THREE.Mesh, THREE.Mesh] | null = null;
@@ -224,6 +225,10 @@ export class CatchTheGargoyleScene {
   private pendingTrapPos: GridPos | null = null;
   private upperCageOccupant: 0 | 1 | -1 = -1;
   private victoryFocusActive = false;
+  private victoryStars = 1;
+  private celebrationTimer = 0;
+  private celebrationWavesDone = 0;
+  private celebrationPos: GridPos | null = null;
   private ejectingWalls: Map<number, { dir: Dir; age: number; startPos: THREE.Vector3 }> = new Map();
   private resizeObserver: ResizeObserver;
   private raycaster = new THREE.Raycaster();
@@ -273,6 +278,7 @@ export class CatchTheGargoyleScene {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(width, height);
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     // Zero-dependency studio reflection environment (kept subtle so matte stone stays chalky & natural)
@@ -771,6 +777,11 @@ export class CatchTheGargoyleScene {
       }
     }
     this.victoryFocusActive = false;
+    this.victoryStars = 1;
+    this.celebrationTimer = 0;
+    this.celebrationWavesDone = 0;
+    this.celebrationPos = null;
+    this.previewTurnstileDeltas = [];
     this.activeWallDrag = null;
     this.gargoyleHopIsSpring = false;
     this.secondGargoyleHopProgress = 1;
@@ -904,10 +915,11 @@ export class CatchTheGargoyleScene {
           label: 'Drop Chute · Tap to eject wall off the board',
           worldCenter: () => new THREE.Vector3(edgeWorld.x, 0.06, edgeWorld.z),
           getAction: () => {
-            if (!this.level || !this.state) return null;
-            if (this.state.wallSlots[wallIdx] !== endIdx) return null;
+            const activeState = this.previewAfter ?? this.state;
+            if (!this.level || !activeState) return null;
+            if (activeState.wallSlots[wallIdx] !== endIdx) return null;
             const act: PlayerAction = { type: 'slideWall', wallIndex: wallIdx, delta: ejectDelta };
-            return isActionLegal(this.level, this.state, act) ? act : null;
+            return isActionLegal(this.level, activeState, act) ? act : null;
           },
         });
       }
@@ -950,11 +962,13 @@ export class CatchTheGargoyleScene {
         dragWallIndex: wallIdx,
         worldCenter: () => wg.position.clone().setY(0.05),
         getAction: (hitPoint) => {
-          if (!this.state) return null;
-          const slot = this.state.wallSlots[wallIdx];
+          const activeState = this.previewAfter ?? this.state;
+          if (!this.level || !activeState) return null;
+          const slot = activeState.wallSlots[wallIdx];
           if (slot < 0) return null;
-          // Determine preferred slide direction from tap side relative to wall center
-          const localDelta = w.axis === 'x' ? hitPoint.x - wg.position.x : hitPoint.z - wg.position.z;
+          // Determine preferred slide direction from the active (committed or chained-preview) wall slot
+          const realPos = this.wallSlotToWorld(this.level.size, w, slot, 0);
+          const localDelta = w.axis === 'x' ? hitPoint.x - realPos.x : hitPoint.z - realPos.z;
           const preferred: 1 | -1 = localDelta >= 0 ? 1 : -1;
           const fallback: 1 | -1 = preferred === 1 ? -1 : 1;
           // Prioritize ejecting when wall is already sitting right beside its drop chute
@@ -963,12 +977,12 @@ export class CatchTheGargoyleScene {
           if (
             this.level &&
             canWallEjectOnDelta(w, slot, preferred) &&
-            isActionLegal(this.level, this.state, prefAct)
+            isActionLegal(this.level, activeState, prefAct)
           ) {
             return prefAct;
           }
-          if (this.level && isActionLegal(this.level, this.state, prefAct)) return prefAct;
-          if (this.level && isActionLegal(this.level, this.state, fallAct)) return fallAct;
+          if (this.level && isActionLegal(this.level, activeState, prefAct)) return prefAct;
+          if (this.level && isActionLegal(this.level, activeState, fallAct)) return fallAct;
           return null;
         },
       });
@@ -1206,14 +1220,25 @@ export class CatchTheGargoyleScene {
     }
   }
 
-  public syncState(state: DynamicState): void {
+  public syncState(
+    state: DynamicState,
+    opts?: { events?: TurnEvent[]; stars?: number }
+  ): void {
     this.clearPreviewObjects();
     this.previewBefore = null;
     this.previewAfter = null;
+    this.previewTurnstileDeltas = [];
     this.state = state;
+    this.victoryStars = opts?.stars ?? 1;
     this.hintPos = null;
     this.hintRing.visible = false;
-    this.processTurnEvents(state.lastEvent);
+    this.gargoyleHopPath = [];
+    this.gargoyleHopProgress = 1;
+    this.gargoyleHopIsSpring = false;
+    this.secondGargoyleHopPath = [];
+    this.secondGargoyleHopProgress = 1;
+    this.secondGargoyleHopIsSpring = false;
+    this.processTurnEvents(opts?.events ?? state.lastEvent);
     this.syncStaticVisuals(state, false);
   }
 
@@ -1273,36 +1298,51 @@ export class CatchTheGargoyleScene {
     return g;
   }
 
-  public setMovePreview(preview: { before: DynamicState; after: DynamicState } | null): void {
+  public setMovePreview(
+    steps: Array<{ before: DynamicState; after: DynamicState }> | null
+  ): void {
     this.clearPreviewObjects();
-    if (!preview || !this.level) {
+    if (!steps || steps.length === 0 || !this.level) {
       this.previewBefore = null;
       this.previewAfter = null;
+      this.previewTurnstileDeltas = [];
       return;
     }
-    this.previewBefore = preview.before;
-    this.previewAfter = preview.after;
-    const S = this.level.size;
-    const { before, after } = preview;
+    this.previewBefore = steps[0].before;
+    this.previewAfter = steps[steps.length - 1].after;
+    const level = this.level;
+    const S = level.size;
+
+    // Count cumulative clockwise turnstile rotations across the whole chained preview
+    this.previewTurnstileDeltas = level.turnstiles.map(() => 0);
+    for (const st of steps) {
+      for (const ev of st.after.lastEvent) {
+        if (ev.kind === 'turnstileRotate' && this.previewTurnstileDeltas[ev.index] !== undefined) {
+          this.previewTurnstileDeltas[ev.index] += 1;
+        }
+      }
+    }
 
     const addBeadLine = (
       from: GridPos,
       to: GridPos,
       colorHex: number,
       arcHeight = 0.2,
-      beadCount = 5
+      beadCount = 5,
+      opacity = 0.86,
+      radius = 0.062
     ) => {
       const p0 = this.gridToWorld(S, from, 0.18);
       const p1 = this.gridToWorld(S, to, 0.18);
       const mat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.86,
+        opacity,
         depthWrite: false,
       });
       for (let i = 1; i <= beadCount; i++) {
         const t = i / (beadCount + 1);
-        const bead = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 8), mat.clone());
+        const bead = new THREE.Mesh(new THREE.SphereGeometry(radius, 8, 8), mat.clone());
         bead.position.lerpVectors(p0, p1, t);
         bead.position.y += Math.sin(t * Math.PI) * arcHeight;
         this.previewGroup.add(bead);
@@ -1310,100 +1350,188 @@ export class CatchTheGargoyleScene {
       mat.dispose();
     };
 
-    // Draw wind gust preview beads if the action triggers a wind vent
-    for (const ev of after.lastEvent) {
-      if (ev.kind === 'windGust' && ev.path.length > 0) {
-        let prevP = ev.pos;
-        for (const p of ev.path) {
-          addBeadLine(prevP, p, 0x7fd4f5, 0.06, 2);
-          prevP = p;
-        }
-      }
-    }
+    const stepPalette = [0xf4dfab, 0xffc966, 0xffa438];
 
-    const totalGargoyles = 1 + (before.extraGargoyles?.length ?? 0);
-    for (let gi = 0; gi < totalGargoyles; gi++) {
-      const wasCaught = gi === 0 ? Boolean(before.primaryCaught) : Boolean(before.extraGargoyles?.[gi - 1]?.caught);
-      if (wasCaught) continue;
+    steps.forEach((step, si) => {
+      const { before, after } = step;
+      const isLast = si === steps.length - 1;
+      const stepColor = stepPalette[Math.min(si, stepPalette.length - 1)];
+      const beadOpacity = isLast ? 0.9 : 0.62 + si * 0.08;
+      const beadRadius = isLast ? 0.064 : 0.05;
 
-      const beforePos = gi === 0 ? before.gargoyle : before.extraGargoyles![gi - 1].pos;
-      const afterPos = gi === 0 ? after.gargoyle : after.extraGargoyles![gi - 1].pos;
-      const afterFacing = gi === 0 ? after.gargoyleFacing : after.extraGargoyles![gi - 1].facing;
-      const nowCaught = gi === 0 ? Boolean(after.primaryCaught) : Boolean(after.extraGargoyles?.[gi - 1]?.caught);
-      const nowStuck =
-        !nowCaught &&
-        (gi === 0 ? after.stunnedTurns : after.extraGargoyles![gi - 1].stunnedTurns) > 0 &&
-        this.level.tiles[afterPos.z][afterPos.x] === 'stickyMoss';
-
-      // Collect segment path across all gargoyleMove events for this gargoyle
-      const movePaths: Array<{ path: GridPos[]; teleported?: { from: GridPos; to: GridPos } }> = [];
+      // Draw wind gust preview beads for any vent fired on this step
       for (const ev of after.lastEvent) {
-        if (ev.kind === 'gargoyleMove' && (ev.gargoyleIdx ?? 0) === gi && ev.path.length >= 2) {
-          movePaths.push({ path: ev.path, teleported: ev.teleported });
-        }
-      }
-
-      const springSet = new Set(
-        after.lastEvent
-          .filter((ev) => ev.kind === 'springLaunch' && (ev.gargoyleIdx ?? 0) === gi)
-          .map((ev) => `${(ev as { from: GridPos }).from.x},${(ev as { from: GridPos }).from.z}`)
-      );
-
-      const lineColor = nowCaught ? 0xffcb5c : nowStuck ? 0xd9b343 : 0xf4dfab;
-      if (movePaths.length > 0) {
-        for (const mp of movePaths) {
-          for (let k = 0; k < mp.path.length - 1; k++) {
-            const a = mp.path[k];
-            const b = mp.path[k + 1];
-            const isSpring = springSet.has(`${a.x},${a.z}`);
-            const isPortal =
-              mp.teleported && samePos(a, mp.teleported.from) && samePos(b, mp.teleported.to);
-            const segColor = isPortal
-              ? 0x6ba7e8
-              : isSpring
-                ? 0xf2c258
-                : this.level.tiles[b.z][b.x] === 'moss'
-                  ? 0x60d182
-                  : lineColor;
-            addBeadLine(a, b, segColor, isSpring ? 1.35 : isPortal ? 0.85 : 0.24, isSpring ? 7 : 4);
+        if (ev.kind === 'windGust' && ev.path.length > 0) {
+          let prevP = ev.pos;
+          for (const p of ev.path) {
+            addBeadLine(prevP, p, 0x7fd4f5, 0.06, 2, beadOpacity * 0.95, beadRadius * 0.92);
+            prevP = p;
           }
         }
-      } else if (!samePos(beforePos, afterPos)) {
-        addBeadLine(beforePos, afterPos, lineColor, 0.28, 4);
       }
 
-      // Draw translucent ghost gargoyle & pulsing destination beacon ring
-      const moved = !samePos(beforePos, afterPos);
-      if (moved || nowCaught || nowStuck) {
-        const ghostColor = nowCaught ? 0xffbe4d : nowStuck ? 0xd4b242 : 0xffe6a6;
-        const ghost = this.buildGhostGargoyle(ghostColor);
+      const totalGargoyles = 1 + (before.extraGargoyles?.length ?? 0);
+      for (let gi = 0; gi < totalGargoyles; gi++) {
+        const wasCaught =
+          gi === 0 ? Boolean(before.primaryCaught) : Boolean(before.extraGargoyles?.[gi - 1]?.caught);
+        if (wasCaught) continue;
+
+        const beforePos = gi === 0 ? before.gargoyle : before.extraGargoyles![gi - 1].pos;
+        const afterPos = gi === 0 ? after.gargoyle : after.extraGargoyles![gi - 1].pos;
+        const afterFacing = gi === 0 ? after.gargoyleFacing : after.extraGargoyles![gi - 1].facing;
+        const nowCaught =
+          gi === 0 ? Boolean(after.primaryCaught) : Boolean(after.extraGargoyles?.[gi - 1]?.caught);
+        const nowStuck =
+          !nowCaught &&
+          (gi === 0 ? after.stunnedTurns : after.extraGargoyles![gi - 1].stunnedTurns) > 0 &&
+          level.tiles[afterPos.z][afterPos.x] === 'stickyMoss';
+
+        // Collect segment path across turnstile shoves and all gargoyleMove events for this gargoyle
+        const movePaths: Array<{ path: GridPos[]; teleported?: { from: GridPos; to: GridPos } }> = [];
+        for (const ev of after.lastEvent) {
+          if (
+            ev.kind === 'turnstileRotate' &&
+            ev.pushedGargoyle &&
+            (ev.pushedGargoyle.gargoyleIdx ?? 0) === gi
+          ) {
+            movePaths.push({ path: [ev.pushedGargoyle.from, ev.pushedGargoyle.to] });
+          } else if (ev.kind === 'gargoyleMove' && (ev.gargoyleIdx ?? 0) === gi && ev.path.length >= 2) {
+            movePaths.push({ path: ev.path, teleported: ev.teleported });
+          }
+        }
+
+        const springSet = new Set(
+          after.lastEvent
+            .filter((ev) => ev.kind === 'springLaunch' && (ev.gargoyleIdx ?? 0) === gi)
+            .map((ev) => `${(ev as { from: GridPos }).from.x},${(ev as { from: GridPos }).from.z}`)
+        );
+
+        const lineColor = nowCaught ? 0xffcb5c : nowStuck ? 0xd9b343 : stepColor;
+        if (movePaths.length > 0) {
+          for (const mp of movePaths) {
+            for (let k = 0; k < mp.path.length - 1; k++) {
+              const a = mp.path[k];
+              const b = mp.path[k + 1];
+              const isSpring = springSet.has(`${a.x},${a.z}`);
+              const isPortal =
+                mp.teleported && samePos(a, mp.teleported.from) && samePos(b, mp.teleported.to);
+              const segColor = isPortal
+                ? 0x6ba7e8
+                : isSpring
+                  ? 0xf2c258
+                  : level.tiles[b.z][b.x] === 'moss'
+                    ? 0x60d182
+                    : lineColor;
+              addBeadLine(
+                a,
+                b,
+                segColor,
+                isSpring ? 1.35 : isPortal ? 0.85 : 0.24 + si * 0.04,
+                isSpring ? 7 : 4,
+                beadOpacity,
+                beadRadius
+              );
+            }
+          }
+        } else if (!samePos(beforePos, afterPos)) {
+          addBeadLine(beforePos, afterPos, lineColor, 0.28 + si * 0.04, 4, beadOpacity, beadRadius);
+        }
+
+        // Draw waypoint ring on intermediate steps; full ghost gargoyle + arrow on the final step
+        const moved = !samePos(beforePos, afterPos);
         const destY =
-          nowCaught && this.level.secondGargoyle && after.status !== 'won'
+          nowCaught && level.secondGargoyle && after.status !== 'won'
             ? this.trapRig?.upperSeatY ?? 1.32
             : 0;
         const wp = this.gridToWorld(S, afterPos, destY);
-        ghost.position.copy(wp);
-        ghost.rotation.y = dirToYaw(afterFacing);
-        this.previewGroup.add(ghost);
-        this.previewGhosts.push(ghost);
 
-        const beaconGeo = new THREE.RingGeometry(0.32, 0.48, 28);
-        beaconGeo.rotateX(-Math.PI / 2);
-        const beacon = new THREE.Mesh(
-          beaconGeo,
-          new THREE.MeshBasicMaterial({
-            color: ghostColor,
-            transparent: true,
-            opacity: 0.9,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          })
-        );
-        beacon.position.set(wp.x, destY + 0.055, wp.z);
-        this.previewGroup.add(beacon);
-        this.previewBeacons.push(beacon);
+        if (!isLast && (moved || nowCaught || nowStuck)) {
+          const wpRingGeo = new THREE.RingGeometry(0.18, 0.28, 20);
+          wpRingGeo.rotateX(-Math.PI / 2);
+          const wpRing = new THREE.Mesh(
+            wpRingGeo,
+            new THREE.MeshBasicMaterial({
+              color: nowCaught ? 0xffbe4d : stepColor,
+              transparent: true,
+              opacity: 0.78,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          wpRing.position.set(wp.x, destY + 0.06, wp.z);
+          this.previewGroup.add(wpRing);
+
+          const wpDot = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.095, 0),
+            new THREE.MeshBasicMaterial({
+              color: nowCaught ? 0xffbe4d : stepColor,
+              transparent: true,
+              opacity: 0.82,
+              depthWrite: false,
+            })
+          );
+          wpDot.position.set(wp.x, destY + 0.34, wp.z);
+          this.previewGroup.add(wpDot);
+        } else if (isLast && (moved || nowCaught || nowStuck || !samePos(steps[0].before.gargoyle, afterPos))) {
+          const ghostColor = nowCaught ? 0xffbe4d : nowStuck ? 0xd4b242 : 0xffe6a6;
+          const ghost = this.buildGhostGargoyle(ghostColor);
+          ghost.position.copy(wp);
+          ghost.userData.baseY = destY;
+          ghost.rotation.y = dirToYaw(afterFacing);
+          this.previewGroup.add(ghost);
+          this.previewGhosts.push(ghost);
+
+          const beaconGeo = new THREE.RingGeometry(0.32, 0.48, 28);
+          beaconGeo.rotateX(-Math.PI / 2);
+          const beacon = new THREE.Mesh(
+            beaconGeo,
+            new THREE.MeshBasicMaterial({
+              color: ghostColor,
+              transparent: true,
+              opacity: 0.9,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          beacon.position.set(wp.x, destY + 0.055, wp.z);
+          this.previewGroup.add(beacon);
+          this.previewBeacons.push(beacon);
+
+          // Show the ghost's predicted next-turn direction arrow on the floor
+          if (!nowCaught && after.status === 'playing') {
+            const nextDirAfter = predictGargoyleNextDir(level, after, gi);
+            if (nextDirAfter !== null) {
+              const arrowShape = new THREE.Shape();
+              arrowShape.moveTo(0, 0.2);
+              arrowShape.lineTo(0.14, -0.06);
+              arrowShape.lineTo(0.05, -0.06);
+              arrowShape.lineTo(0.05, -0.18);
+              arrowShape.lineTo(-0.05, -0.18);
+              arrowShape.lineTo(-0.05, -0.06);
+              arrowShape.lineTo(-0.14, -0.06);
+              arrowShape.closePath();
+              const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+              arrowGeo.rotateX(-Math.PI / 2);
+              arrowGeo.rotateY(Math.PI);
+              const arrowMesh = new THREE.Mesh(
+                arrowGeo,
+                new THREE.MeshBasicMaterial({
+                  color: 0xffd166,
+                  transparent: true,
+                  opacity: 0.92,
+                  side: THREE.DoubleSide,
+                  depthWrite: false,
+                })
+              );
+              const nd = DIR_DELTAS[nextDirAfter];
+              arrowMesh.position.set(wp.x + nd.x * 0.56, destY + 0.075, wp.z + nd.z * 0.56);
+              arrowMesh.rotation.y = dirToYaw(nextDirAfter);
+              this.previewGroup.add(arrowMesh);
+            }
+          }
+        }
       }
-    }
+    });
 
     this.previewGroup.visible = true;
   }
@@ -1446,6 +1574,28 @@ export class CatchTheGargoyleScene {
   private processTurnEvents(events: TurnEvent[]): void {
     if (!this.level) return;
     const S = this.level.size;
+    let lastMovedGargoyleIdx: number | undefined;
+    const appendHopPath = (gargoyleIdx: number | undefined, pts: THREE.Vector3[]) => {
+      if (pts.length < 2) return;
+      if (gargoyleIdx === 1) {
+        if (this.secondGargoyleHopPath.length >= 2) {
+          this.secondGargoyleHopPath.push(...pts.slice(1));
+        } else {
+          this.secondGargoyleHopPath = pts;
+        }
+        this.secondGargoyleHopProgress = 0;
+        this.secondGargoyleSquash = 1.18;
+      } else {
+        if (this.gargoyleHopPath.length >= 2) {
+          this.gargoyleHopPath.push(...pts.slice(1));
+        } else {
+          this.gargoyleHopPath = pts;
+        }
+        this.gargoyleHopProgress = 0;
+        this.gargoyleSquash = 1.18;
+      }
+    };
+
     for (const ev of events) {
       switch (ev.kind) {
         case 'wallSlide': {
@@ -1461,11 +1611,10 @@ export class CatchTheGargoyleScene {
             this.turnstileAngles[targetIdx] -= Math.PI / 2;
           }
           if (ev.pushedGargoyle) {
-            this.gargoyleHopPath = [
+            appendHopPath(ev.pushedGargoyle.gargoyleIdx, [
               this.gridToWorld(S, ev.pushedGargoyle.from, 0),
               this.gridToWorld(S, ev.pushedGargoyle.to, 0),
-            ];
-            this.gargoyleHopProgress = 0;
+            ]);
           }
           break;
         }
@@ -1488,14 +1637,10 @@ export class CatchTheGargoyleScene {
           }
           if (ev.hit) {
             this.trauma = Math.min(1, this.trauma + 0.35);
-            // Identify which gargoyle was struck by matching the end of the wind ray
             const endPt = ev.path[ev.path.length - 1];
             if (endPt) {
               this.spawnEffectRing(endPt, 0x8cd9f5, 2.1, 0.55, 0.32, 0.15);
-              const hitSecondary =
-                this.state?.extraGargoyles?.[0] &&
-                ev.path.some((p) => p.x === this.state!.extraGargoyles![0].pos.x && p.z === this.state!.extraGargoyles![0].pos.z);
-              this.setGargoyleFx(hitSecondary ? 1 : 0, 'wind', 0.68, ev.dir);
+              this.setGargoyleFx(lastMovedGargoyleIdx, 'wind', 0.68, ev.dir);
             }
           }
           break;
@@ -1521,16 +1666,9 @@ export class CatchTheGargoyleScene {
         }
         case 'gargoyleMove': {
           this.audio.playGargoyleHop();
+          lastMovedGargoyleIdx = ev.gargoyleIdx;
           const pts = ev.path.map((p) => this.gridToWorld(S, p, 0));
-          if (ev.gargoyleIdx === 1) {
-            this.secondGargoyleHopPath = pts;
-            this.secondGargoyleHopProgress = 0;
-            this.secondGargoyleSquash = 1.18;
-          } else {
-            this.gargoyleHopPath = pts;
-            this.gargoyleHopProgress = 0;
-            this.gargoyleSquash = 1.18;
-          }
+          appendHopPath(ev.gargoyleIdx, pts);
           if (ev.teleported) {
             const fp = this.gridToWorld(S, ev.teleported.from, 0.35);
             const tp = this.gridToWorld(S, ev.teleported.to, 0.35);
@@ -1677,11 +1815,20 @@ export class CatchTheGargoyleScene {
     this.pendingTrapSnap = false;
     this.trapClosedTarget = 1;
     this.hitstopTimer = 0.065;
-    this.trauma = 0.9;
-    this.audio.playTrapCatch();
+    const isThreeStar = this.victoryStars >= 3;
+    this.trauma = isThreeStar ? 1.0 : 0.9;
+    this.audio.playTrapCatch(this.victoryStars);
     const wp = this.gridToWorld(this.level.size, pos, 0.25);
-    this.spawnBurst(wp, 0xf2a944, 26, 3.4);
-    this.spawnBurst(wp, 0xbab1a2, 18, 2.5);
+    this.spawnBurst(wp, 0xf2a944, isThreeStar ? 38 : 26, isThreeStar ? 4.4 : 3.4);
+    this.spawnBurst(wp, 0xbab1a2, 18, 2.6);
+    if (isThreeStar) {
+      this.spawnBurst(wp.clone().setY(0.6), 0xfff0b5, 28, 4.8);
+      this.spawnEffectRing(pos, 0xffd166, 3.1, 0.85, 0.14, 0.45);
+      this.spawnEffectRing(pos, 0xfff0c2, 2.3, 0.72, 0.48, 0.75);
+      this.celebrationPos = { ...pos };
+      this.celebrationTimer = 0;
+      this.celebrationWavesDone = 1;
+    }
   }
 
   private syncStaticVisuals(state: DynamicState, snap: boolean): void {
@@ -1796,12 +1943,13 @@ export class CatchTheGargoyleScene {
   private handlePointerDown = (e: PointerEvent): void => {
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
-    if (this.isTitleMode || !this.level || !this.state || this.state.status !== 'playing') return;
+    const activeState = this.previewAfter ?? this.state;
+    if (this.isTitleMode || !this.level || !activeState || activeState.status !== 'playing') return;
     this.updatePointerNDC(e);
     const hit = this.findHitTarget();
     if (hit && hit.target.dragWallIndex !== undefined) {
       const wi = hit.target.dragWallIndex;
-      const slot = this.state.wallSlots[wi];
+      const slot = activeState.wallSlots[wi];
       if (slot >= 0) {
         const startWorld = this.wallSlotToWorld(this.level.size, this.level.walls[wi], slot, 0);
         this.raycaster.setFromCamera(this.pointerNDC, this.camera);
@@ -1816,6 +1964,11 @@ export class CatchTheGargoyleScene {
           };
           this.controls.enabled = false;
           this.renderer.domElement.style.cursor = 'grabbing';
+          try {
+            this.renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore synthetic pointer events
+          }
         }
       }
     }
@@ -1823,7 +1976,8 @@ export class CatchTheGargoyleScene {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.isTitleMode) return;
-    if (this.activeWallDrag && this.level && this.state) {
+    const activeState = this.previewAfter ?? this.state;
+    if (this.activeWallDrag && this.level && activeState) {
       this.updatePointerNDC(e);
       this.raycaster.setFromCamera(this.pointerNDC, this.camera);
       if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)) {
@@ -1833,19 +1987,19 @@ export class CatchTheGargoyleScene {
           w.axis === 'x'
             ? this.dragHitPt.x - this.activeWallDrag.startHit.x
             : this.dragHitPt.z - this.activeWallDrag.startHit.z;
-        const canPos = isActionLegal(this.level, this.state, {
+        const canPos = isActionLegal(this.level, activeState, {
           type: 'slideWall',
           wallIndex: wi,
           delta: 1,
         });
-        const canNeg = isActionLegal(this.level, this.state, {
+        const canNeg = isActionLegal(this.level, activeState, {
           type: 'slideWall',
           wallIndex: wi,
           delta: -1,
         });
-        const clamped = Math.max(canNeg ? -0.92 : -0.1, Math.min(canPos ? 0.92 : 0.1, rawDelta));
+        const clamped = Math.max(canNeg ? -0.95 : -0.1, Math.min(canPos ? 0.95 : 0.1, rawDelta));
         this.activeWallDrag.previewOffset = clamped;
-        if (Math.abs(rawDelta) > 0.12) {
+        if (Math.abs(rawDelta) > 0.08) {
           this.activeWallDrag.moved = true;
         }
       }
@@ -1877,14 +2031,19 @@ export class CatchTheGargoyleScene {
     if (drag) {
       this.controls.enabled = true;
       this.renderer.domElement.style.cursor = 'grab';
-      if (drag.moved && Math.abs(drag.previewOffset) >= 0.34) {
+      try {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if not captured
+      }
+      if (drag.moved && Math.abs(drag.previewOffset) >= 0.26) {
         const delta: 1 | -1 = drag.previewOffset > 0 ? 1 : -1;
         this.callbacks.onAction({ type: 'slideWall', wallIndex: drag.wallIndex, delta });
         return;
       }
     }
     const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-    if (dist > 8) return; // Drag rotated the camera!
+    if (dist > 12) return; // Drag rotated the camera!
     this.updatePointerNDC(e);
     const hit = this.findHitTarget();
     if (!hit) return;
@@ -2085,13 +2244,15 @@ export class CatchTheGargoyleScene {
         this.baseTarget.y = THREE.MathUtils.damp(this.baseTarget.y, 0.35, 3.2, dt);
       }
 
-      // Turnstiles
+      // Turnstiles (use cumulative chained delta during preview so wrapped angles never spin backwards)
       this.level.turnstiles.forEach((_, i) => {
         const mesh = this.turnstileMeshes[i];
-        const previewAngle = this.previewAfter
-          ? -this.previewAfter.turnstileDirs[i] * (Math.PI / 2)
-          : null;
-        const target = previewAngle ?? (this.turnstileAngles[i] ?? 0);
+        const baseAngle = this.turnstileAngles[i] ?? 0;
+        let target = baseAngle;
+        if (this.previewAfter) {
+          const deltaSteps = this.previewTurnstileDeltas[i] ?? 0;
+          target = baseAngle - deltaSteps * (Math.PI / 2);
+        }
         if (mesh) {
           mesh.rotation.y = THREE.MathUtils.damp(mesh.rotation.y, target, 10, dt);
         }
@@ -2223,6 +2384,19 @@ export class CatchTheGargoyleScene {
         }
       }
 
+      // 3-star celebratory multi-wave golden & stone spark fountain
+      if (this.celebrationPos && this.celebrationWavesDone > 0 && this.celebrationWavesDone < 3) {
+        this.celebrationTimer += dt;
+        const nextThreshold = this.celebrationWavesDone * 0.34;
+        if (this.celebrationTimer >= nextThreshold) {
+          this.celebrationWavesDone += 1;
+          const cp = this.gridToWorld(S, this.celebrationPos, 0.5 + this.celebrationWavesDone * 0.16);
+          this.spawnBurst(cp, this.celebrationWavesDone === 2 ? 0xffd166 : 0xfff3cb, 22, 3.8);
+          this.spawnBurst(cp, 0xcac0ae, 10, 2.4);
+          this.spawnEffectRing(this.celebrationPos, 0xffd166, 2.8 + this.celebrationWavesDone * 0.45, 0.72, 0.25, 0.45);
+        }
+      }
+
       // Pulse move-preview ghost statues & destination beacon rings
       if (this.previewGroup.visible) {
         const pulse = 1 + Math.sin(this.elapsed * 5.2) * 0.09;
@@ -2232,8 +2406,7 @@ export class CatchTheGargoyleScene {
         const bob = Math.sin(this.elapsed * 4.0) * 0.06;
         for (const gh of this.previewGhosts) {
           gh.scale.setScalar(0.96 + Math.sin(this.elapsed * 3.8) * 0.035);
-          gh.position.y += (bob - (gh.userData.lastBob ?? 0));
-          gh.userData.lastBob = bob;
+          gh.position.y = (gh.userData.baseY ?? 0) + bob;
         }
       }
 
@@ -2371,7 +2544,11 @@ export class CatchTheGargoyleScene {
         );
         const nextDir = predictGargoyleNextDir(this.level, this.state);
         this.gargoyleRig.chevron.visible =
-          !primaryInTopCage && !this.isTitleMode && this.state.status === 'playing' && nextDir !== null;
+          !this.previewAfter &&
+          !primaryInTopCage &&
+          !this.isTitleMode &&
+          this.state.status === 'playing' &&
+          nextDir !== null;
         if (nextDir !== null) {
           this.gargoyleRig.chevron.rotation.y =
             dirToYaw(nextDir) - this.gargoyleRig.group.rotation.y;
@@ -2541,7 +2718,12 @@ export class CatchTheGargoyleScene {
         );
         const nd2 = predictGargoyleNextDir(this.level, this.state, 1);
         this.secondGargoyleRig.chevron.visible =
-          !secondaryInTopCage && !this.isTitleMode && this.state.status === 'playing' && !ex.caught && nd2 !== null;
+          !this.previewAfter &&
+          !secondaryInTopCage &&
+          !this.isTitleMode &&
+          this.state.status === 'playing' &&
+          !ex.caught &&
+          nd2 !== null;
         if (nd2 !== null) {
           this.secondGargoyleRig.chevron.rotation.y =
             dirToYaw(nd2) - this.secondGargoyleRig.group.rotation.y;

@@ -167,7 +167,7 @@ export class StoneAudioEngine {
     noise.start(now);
   }
 
-  public playTrapCatch(): void {
+  public playTrapCatch(stars = 1): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -187,18 +187,56 @@ export class StoneAudioEngine {
     sub.stop(now + 0.44);
 
     // Resonant victory brass-stone chord
-    const notes = [220, 277.18, 329.63, 440];
+    const notes = stars >= 3 ? [261.63, 329.63, 392.0, 523.25] : [220, 277.18, 329.63, 440];
     notes.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(f, now + 0.1 + idx * 0.055);
+      osc.frequency.setValueAtTime(f, now + 0.08 + idx * 0.055);
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, now + 0.1 + idx * 0.055);
-      gain.gain.linearRampToValueAtTime(0.11, now + 0.14 + idx * 0.055);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+      gain.gain.setValueAtTime(0.001, now + 0.08 + idx * 0.055);
+      gain.gain.linearRampToValueAtTime(stars >= 3 ? 0.13 : 0.11, now + 0.12 + idx * 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + (stars >= 3 ? 1.45 : 1.15));
       osc.connect(gain).connect(ctx.destination);
-      osc.start(now + 0.1 + idx * 0.055);
-      osc.stop(now + 1.2);
+      osc.start(now + 0.08 + idx * 0.055);
+      osc.stop(now + (stars >= 3 ? 1.5 : 1.2));
+    });
+
+    if (stars >= 3) {
+      this.playThreeStarFanfare();
+    }
+  }
+
+  public playThreeStarFanfare(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Sparkling high chime arpeggio for par-or-better mastery
+    const sparkle = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    sparkle.forEach((f, idx) => {
+      const start = now + 0.18 + idx * 0.085;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      const overtone = ctx.createOscillator();
+      overtone.type = 'triangle';
+      overtone.frequency.setValueAtTime(f * 2, start);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.085, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + 1.05);
+
+      const overGain = ctx.createGain();
+      overGain.gain.setValueAtTime(0.001, start);
+      overGain.gain.linearRampToValueAtTime(0.028, start + 0.015);
+      overGain.gain.exponentialRampToValueAtTime(0.0006, start + 0.45);
+
+      osc.connect(gain).connect(ctx.destination);
+      overtone.connect(overGain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 1.1);
+      overtone.start(start);
+      overtone.stop(start + 0.5);
     });
   }
 

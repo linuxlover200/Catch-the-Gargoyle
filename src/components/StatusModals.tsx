@@ -131,14 +131,20 @@ export function OutcomeModal({
                     key={n}
                     className={`h-7 w-7 transition-transform ${
                       earned
-                        ? 'fill-[#f0c06c] text-[#f7dca2] drop-shadow-[0_0_10px_rgba(240,192,108,0.45)]'
+                        ? stars >= 3
+                          ? 'fill-[#ffd166] text-[#fff3cf] drop-shadow-[0_0_16px_rgba(255,209,102,0.8)]'
+                          : 'fill-[#f0c06c] text-[#f7dca2] drop-shadow-[0_0_10px_rgba(240,192,108,0.45)]'
                         : 'fill-[#1e232b] text-[#5e594f]'
-                    } ${n === 2 ? '-translate-y-0.5 scale-110' : ''}`}
+                    } ${n === 2 ? '-translate-y-0.5 scale-115' : ''}`}
                   />
                 );
               })}
             </div>
-            <span className="text-[11px] font-medium tracking-wide text-[#d8b976]">
+            <span
+              className={`text-[11px] font-medium tracking-wide ${
+                stars >= 3 ? 'text-[#ffe08a]' : 'text-[#d8b976]'
+              }`}
+            >
               {starNote}
             </span>
           </div>

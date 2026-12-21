@@ -11,7 +11,6 @@ import {
   Shuffle,
   SlidersHorizontal,
   Star,
-  Undo2,
   Volume2,
   VolumeX,
   RefreshCw,
@@ -26,16 +25,16 @@ interface HudOverlayProps {
   totalStars: number;
   streak: number;
   muted: boolean;
-  canUndo: boolean;
   hoverHint: string | null;
   previewMode: boolean;
-  previewActive: boolean;
+  previewCount: number;
+  maxPreviewCount: number;
   previewSummary: string | null;
   previewOutcome: 'playing' | 'won' | 'lost' | null;
-  onUndo: () => void;
   onWait: () => void;
   onHint: () => void;
   onTogglePreviewMode: () => void;
+  onStepBackPreview: () => void;
   onConfirmPreview: () => void;
   onCancelPreview: () => void;
   onRotateLeft: () => void;
@@ -55,16 +54,16 @@ export function HudOverlay({
   totalStars,
   streak,
   muted,
-  canUndo,
   hoverHint,
   previewMode,
-  previewActive,
+  previewCount,
+  maxPreviewCount,
   previewSummary,
   previewOutcome,
-  onUndo,
   onWait,
   onHint,
   onTogglePreviewMode,
+  onStepBackPreview,
   onConfirmPreview,
   onCancelPreview,
   onRotateLeft,
@@ -264,35 +263,55 @@ export function HudOverlay({
       </div>
 
       {/* Bottom Unified Action Dock */}
-      <div className="flex flex-col items-center gap-2">
-        {previewActive ? (
+      <div className="flex flex-col items-center gap-1.5 sm:gap-2">
+        {previewCount > 0 ? (
           <div
-            className="stone-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-lg border border-[#e6be72]/45 px-3 py-2 shadow-xl sm:flex-nowrap sm:gap-3"
+            className="stone-panel pointer-events-auto flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 rounded-lg border border-[#e6be72]/45 px-2.5 py-1.5 shadow-xl sm:flex-nowrap sm:px-3 sm:py-2"
             role="region"
             aria-label="Preview move confirmation"
           >
-            <span
-              className={`text-xs font-semibold tracking-wide sm:text-sm ${
-                previewOutcome === 'won'
-                  ? 'text-[#ffcf66]'
-                  : previewOutcome === 'lost'
-                    ? 'text-[#e8796b]'
-                    : 'text-[#efe8d8]'
-              }`}
-            >
-              {previewSummary ?? 'Previewing move'}
-            </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="shrink-0 font-display text-xs font-bold tabular-nums tracking-wider text-[#f0c06c]">
+                {previewCount}/{maxPreviewCount}
+              </span>
+              <span
+                className={`truncate text-xs font-semibold tracking-wide sm:text-sm ${
+                  previewOutcome === 'won'
+                    ? 'text-[#ffcf66]'
+                    : previewOutcome === 'lost'
+                      ? 'text-[#e8796b]'
+                      : 'text-[#efe8d8]'
+                }`}
+              >
+                {previewSummary ?? 'Previewing chain'}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {previewCount > 1 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Remove last previewed move"
+                  title="Step Back [Backspace]"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onStepBackPreview();
+                  }}
+                  className="stone-button flex h-9 cursor-pointer items-center justify-center rounded-md px-2.5 text-xs font-medium text-[#e6dfd1]"
+                >
+                  Back
+                </button>
+              )}
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label="Cancel previewed move"
+                aria-label="Cancel previewed moves"
                 title="Cancel [Esc]"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onCancelPreview();
                 }}
-                className="stone-button flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md px-3 text-xs font-medium text-[#e6dfd1]"
+                className="stone-button flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1]"
               >
                 <X className="h-3.5 w-3.5 text-[#d98476]" />
                 <span>Cancel</span>
@@ -300,28 +319,28 @@ export function HudOverlay({
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label="Accept previewed move"
+                aria-label={previewCount > 1 ? `Accept ${previewCount} previewed moves` : 'Accept previewed move'}
                 title="Accept Move [Enter]"
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onConfirmPreview();
                 }}
-                className="flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md border border-[#f2c872]/60 bg-[#9b6f26] px-3.5 text-xs font-bold tracking-wide text-[#fff7e2] transition-colors hover:bg-[#b5832e]"
+                className="flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md border border-[#f2c872]/60 bg-[#9b6f26] px-3 text-xs font-bold tracking-wide text-[#fff7e2] transition-colors hover:bg-[#b5832e]"
               >
                 <Check className="h-3.5 w-3.5" />
-                <span>Accept</span>
+                <span>{previewCount > 1 ? `Accept ${previewCount}` : 'Accept'}</span>
               </button>
             </div>
           </div>
         ) : (
-          <div className="min-h-[24px] text-center">
+          <div className="min-h-[22px] text-center">
             {hoverHint ? (
               <span className="rounded bg-[#181c22]/90 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#f0dca8]">
                 {hoverHint}
               </span>
             ) : previewMode ? (
               <span className="rounded border border-[#e6be72]/35 bg-[#181c22]/90 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#f0c06c]">
-                Preview mode on · Try any move free
+                Preview on · Chain up to {maxPreviewCount} moves
               </span>
             ) : (
               <span className="rounded bg-[#181c22]/80 px-2 py-0.5 text-[11px] text-[#c7c0b2] sm:hidden">
@@ -334,7 +353,7 @@ export function HudOverlay({
         )}
 
         <div
-          className="stone-panel pointer-events-auto flex items-center gap-1 rounded-lg p-1 sm:gap-1.5 sm:p-1.5"
+          className="stone-panel pointer-events-auto flex max-w-[calc(100vw-0.75rem)] items-center gap-1 rounded-lg p-1 sm:gap-1.5 sm:p-1.5"
           role="toolbar"
           aria-label="Board controls"
         >
@@ -347,26 +366,10 @@ export function HudOverlay({
               e.currentTarget.blur();
               onRotateLeft();
             }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0"
+            className="stone-button flex h-11 min-w-10 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0 sm:min-w-11 sm:px-2.5"
           >
             <RotateCcw className="h-4 w-4" />
             <span className="hidden sm:inline">Left</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            disabled={!canUndo}
-            aria-label="Undo last move"
-            title="Undo [Z]"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onUndo();
-            }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0"
-          >
-            <Undo2 className="h-4 w-4" />
-            <span className="hidden sm:inline">Undo</span>
           </button>
 
           <button
@@ -378,7 +381,7 @@ export function HudOverlay({
               e.currentTarget.blur();
               onWait();
             }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold text-[#f3dfb0] whitespace-nowrap shrink-0"
+            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-semibold text-[#f3dfb0] whitespace-nowrap shrink-0 sm:px-3"
           >
             <Clock className="h-4 w-4" />
             <span>Wait</span>
@@ -394,7 +397,7 @@ export function HudOverlay({
               e.currentTarget.blur();
               onTogglePreviewMode();
             }}
-            className={`stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium whitespace-nowrap shrink-0 ${
+            className={`stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap shrink-0 sm:px-3 ${
               previewMode
                 ? 'border-[#e6be72]/75 bg-[#5c4820]/90 text-[#ffe6a8]'
                 : 'text-[#e6dfd1]'
@@ -413,7 +416,7 @@ export function HudOverlay({
               e.currentTarget.blur();
               onHint();
             }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0"
+            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0 sm:px-3"
           >
             <Lightbulb className="h-4 w-4 text-[#e6be72]" />
             <span>Hint</span>
@@ -428,7 +431,7 @@ export function HudOverlay({
               e.currentTarget.blur();
               onNewBoard();
             }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0"
+            className="stone-button flex h-11 min-w-10 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0 sm:min-w-11 sm:px-2.5"
           >
             <Shuffle className="h-4 w-4" />
             <span className="hidden sm:inline">Shuffle</span>
@@ -443,7 +446,7 @@ export function HudOverlay({
               e.currentTarget.blur();
               onRotateRight();
             }}
-            className="stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0"
+            className="stone-button flex h-11 min-w-10 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0 sm:min-w-11 sm:px-2.5"
           >
             <span className="hidden sm:inline">Right</span>
             <RotateCw className="h-4 w-4" />

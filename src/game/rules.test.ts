@@ -585,3 +585,41 @@ test('generated levels 1..18 never spawn a vent shooting straight into a bush on
     }
   }
 });
+
+test('applyPlayerAction is pure and deterministic for preview-to-accept parity', () => {
+  for (let lv = 1; lv <= 15; lv++) {
+    const level = generateLevel(lv, lv % 2);
+    let state = createInitialState(level);
+    for (let step = 0; step < 3 && state.status === 'playing'; step++) {
+      const beforeJson = JSON.stringify(state);
+      const preview = applyPlayerAction(level, state, { type: 'wait' });
+      assert.equal(JSON.stringify(state), beforeJson, `lv ${lv} wait mutated state`);
+      const direct = applyPlayerAction(level, state, { type: 'wait' });
+      assert.deepEqual(preview, direct, `lv ${lv} preview vs direct differed`);
+      if (!direct) break;
+      state = direct;
+    }
+  }
+});
+
+test('chaining 3 preview moves produces identical final state and move count as direct play', () => {
+  const level = generateLevel(1, 0);
+  const s0 = createInitialState(level);
+  let direct = s0;
+  const chain: NonNullable<ReturnType<typeof applyPlayerAction>>[] = [];
+  let tip = s0;
+  for (let i = 0; i < 3 && tip.status === 'playing'; i++) {
+    const p = applyPlayerAction(level, tip, { type: 'wait' });
+    assert.ok(p);
+    chain.push(p);
+    tip = p;
+    const d = applyPlayerAction(level, direct, { type: 'wait' });
+    assert.ok(d);
+    direct = d;
+  }
+  assert.equal(chain.length, 3);
+  assert.deepEqual(chain[chain.length - 1], direct);
+  assert.equal(direct.moves, s0.moves + 3);
+});
+
+

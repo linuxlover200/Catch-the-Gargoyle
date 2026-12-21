@@ -51,7 +51,7 @@ export const INTRO_STEPS: IntroStep[] = [
   },
   {
     title: 'Read the Golden Arrow',
-    body: 'The floating arrow beside each gargoyle always previews which way it will step next. Use Hint or Undo anytime!',
+    body: 'The floating arrow beside each gargoyle always previews which way it will step next. Use Preview or Hint anytime!',
     tip: 'Try moving the sliding wall or firing the wind vent to start.',
   },
 ];
