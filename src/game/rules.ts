@@ -224,6 +224,7 @@ export function createInitialState(level: LevelDef): DynamicState {
     stunnedTurns: 0,
     windCooldowns: level.vents.map(() => 0),
     chimeCooldowns: level.chimes.map(() => 0),
+    deflectorOrients: level.deflectors?.map((d) => d.orientation),
   };
   state.channelClosedOverride = computeChannelFlips(level, state);
   const next = predictGargoyleNextDir(level, state, 0);
@@ -265,6 +266,7 @@ export function cloneState(s: DynamicState): DynamicState {
     stunnedTurns: s.stunnedTurns,
     windCooldowns: s.windCooldowns.slice(),
     chimeCooldowns: s.chimeCooldowns.slice(),
+    deflectorOrients: s.deflectorOrients?.slice(),
   };
 }
 
@@ -358,6 +360,11 @@ export function isCellSolidForGargoyle(
   for (const c of level.chimes) {
     if (c.pos.x === x && c.pos.z === z) return true;
   }
+  if (level.deflectors) {
+    for (const df of level.deflectors) {
+      if (df.pos.x === x && df.pos.z === z) return true;
+    }
+  }
 
   return false;
 }
@@ -409,6 +416,11 @@ export function isCellSolidForWall(
   if (level.springs) {
     for (const sp of level.springs) {
       if (sp.pos.x === x && sp.pos.z === z) return true;
+    }
+  }
+  if (level.deflectors) {
+    for (const df of level.deflectors) {
+      if (df.pos.x === x && df.pos.z === z) return true;
     }
   }
   return false;
@@ -552,6 +564,12 @@ function advanceAlongDirection(
     if (level.tiles[cur.z][cur.x] === 'moss') {
       maxSteps = Math.max(maxSteps, steps + 1);
       continue;
+    }
+
+    if (level.tiles[cur.z][cur.x] === 'stickyMoss') {
+      setGargoyleStun(state, gargoyleIdx, 1);
+      events.push({ kind: 'stickyHold', pos: { ...cur }, gargoyleIdx });
+      break;
     }
 
     // Spring launcher vaults gargoyle straight over bushes, hedges, walls, and hazards!
@@ -891,6 +909,9 @@ export function isActionLegal(
     case 'ringChime': {
       return Boolean(level.chimes[action.index]);
     }
+    case 'rotateDeflector': {
+      return Boolean(level.deflectors && level.deflectors[action.index]);
+    }
   }
 }
 
@@ -917,8 +938,22 @@ export function listLegalActions(level: LevelDef, state: DynamicState): PlayerAc
     const a: PlayerAction = { type: 'ringChime', index: i };
     if (isActionLegal(level, state, a)) actions.push(a);
   }
+  if (level.deflectors) {
+    for (let i = 0; i < level.deflectors.length; i++) {
+      actions.push({ type: 'rotateDeflector', index: i });
+    }
+  }
   actions.push({ type: 'wait' });
   return actions;
+}
+
+export function reflectWindDir(dir: Dir, orientation: 0 | 1): Dir {
+  // orientation 0 ('/'): N(0)<->E(1), S(2)<->W(3)
+  // orientation 1 ('\\'): N(0)<->W(3), S(2)<->E(1)
+  if (orientation === 0) {
+    return (dir === 0 ? 1 : dir === 1 ? 0 : dir === 2 ? 3 : 2) as Dir;
+  }
+  return (dir === 0 ? 3 : dir === 3 ? 0 : dir === 2 ? 1 : 2) as Dir;
 }
 
 function fireWindVentInternal(
@@ -931,15 +966,21 @@ function fireWindVentInternal(
   const v = level.vents[ventIndex];
   if (!v) return;
   if (setCooldown) state.windCooldowns[ventIndex] = 0;
-  const d = DIR_DELTAS[v.dir];
+  let curDir: Dir = v.dir;
+  let cx = v.pos.x;
+  let cz = v.pos.z;
   const lanePath: GridPos[] = [];
   let hitIdx = -1;
   const count = getGargoyleCount(state);
+  const visitedDeflectors = new Set<string>();
+  const maxSteps = Math.max(v.range, level.deflectors?.length ? v.range + 4 : v.range);
 
-  for (let step = 1; step <= v.range; step++) {
-    const cx = v.pos.x + d.x * step;
-    const cz = v.pos.z + d.z * step;
+  for (let step = 1; step <= maxSteps; step++) {
+    const d = DIR_DELTAS[curDir];
+    cx += d.x;
+    cz += d.z;
     if (!inBounds(level.size, cx, cz)) break;
+
     let found = -1;
     for (let gi = 0; gi < count; gi++) {
       if (isGargoyleActive(state, gi) && samePos(getGargoylePos(state, gi), { x: cx, z: cz })) {
@@ -952,6 +993,21 @@ function fireWindVentInternal(
       lanePath.push({ x: cx, z: cz });
       break;
     }
+
+    // Bend 90 degrees when striking a rotating Wind Deflector mirror vane!
+    if (level.deflectors) {
+      const dfIdx = level.deflectors.findIndex((df) => df.pos.x === cx && df.pos.z === cz);
+      if (dfIdx >= 0) {
+        const key = `${cx},${cz},${curDir}`;
+        if (visitedDeflectors.has(key)) break;
+        visitedDeflectors.add(key);
+        lanePath.push({ x: cx, z: cz });
+        const orient: 0 | 1 = state.deflectorOrients?.[dfIdx] ?? level.deflectors[dfIdx].orientation;
+        curDir = reflectWindDir(curDir, orient);
+        continue;
+      }
+    }
+
     if (isCellSolidForGargoyle(level, state, cx, cz)) break;
     lanePath.push({ x: cx, z: cz });
   }
@@ -964,20 +1020,20 @@ function fireWindVentInternal(
       state,
       hitIdx,
       startPos,
-      v.dir,
+      curDir,
       v.power,
       false,
       events,
       usedPortal
     );
     setGargoylePos(state, hitIdx, res.end);
-    setGargoyleFacing(state, hitIdx, v.dir);
+    setGargoyleFacing(state, hitIdx, curDir);
     setGargoyleStun(state, hitIdx, 1);
     events.push({
       kind: 'gargoyleMove',
       gargoyleIdx: hitIdx,
       path: res.path,
-      facing: v.dir,
+      facing: curDir,
       hopped: false,
       teleported: res.teleported,
     });
@@ -996,7 +1052,7 @@ function fireWindVentInternal(
     kind: 'windGust',
     index: ventIndex,
     pos: v.pos,
-    dir: v.dir,
+    dir: curDir,
     hit: hitIdx >= 0,
     path: lanePath,
   });
@@ -1168,6 +1224,23 @@ export function applyPlayerAction(
       state.chimeCooldowns[action.index] = 0;
       state.bellLureTarget = { ...c.pos };
       events.push({ kind: 'chimeRing', index: action.index, pos: c.pos });
+      break;
+    }
+    case 'rotateDeflector': {
+      const df = level.deflectors?.[action.index];
+      if (df) {
+        if (!state.deflectorOrients) {
+          state.deflectorOrients = level.deflectors!.map((x) => x.orientation);
+        }
+        const nextOrient: 0 | 1 = state.deflectorOrients[action.index] === 0 ? 1 : 0;
+        state.deflectorOrients[action.index] = nextOrient;
+        events.push({
+          kind: 'deflectorRotate',
+          index: action.index,
+          pos: { ...df.pos },
+          orientation: nextOrient,
+        });
+      }
       break;
     }
     case 'wait':
@@ -1354,8 +1427,15 @@ export function encodeStateKey(state: DynamicState, level?: LevelDef): string {
     state.leverToggles[1] ? 1 : 0,
     state.windCooldowns.join(','),
     state.chimeCooldowns.join(','),
+    state.deflectorOrients?.join(',') ?? '',
     broken,
   ].join('|');
+}
+
+export function calculateStars(moves: number, par: number): 1 | 2 | 3 {
+  if (moves <= par) return 3;
+  if (moves <= par + 2) return 2;
+  return 1;
 }
 
 export function calculateLevelScore(

@@ -36,6 +36,7 @@ const WALL_DENSITY: Array<{ value: 'few' | 'normal' | 'many'; label: string }> =
 
 type MechKey =
   | 'includeVents'
+  | 'includeDeflectors'
   | 'includeChimes'
   | 'includeTurnstiles'
   | 'includeGates'
@@ -44,11 +45,13 @@ type MechKey =
   | 'includeSprings'
   | 'includePortals'
   | 'includeMoss'
+  | 'includeStickyMoss'
   | 'includeCracked'
   | 'includeDecoy';
 
 const MECHANISMS: Array<{ key: MechKey; label: string }> = [
   { key: 'includeVents', label: 'Wind Vents' },
+  { key: 'includeDeflectors', label: 'Wind Deflectors' },
   { key: 'includeChimes', label: 'Echo Chimes' },
   { key: 'includeTurnstiles', label: 'Turnstiles' },
   { key: 'includeGates', label: 'Gates & Levers' },
@@ -57,6 +60,7 @@ const MECHANISMS: Array<{ key: MechKey; label: string }> = [
   { key: 'includeSprings', label: 'Spring Launchers' },
   { key: 'includePortals', label: 'Portals' },
   { key: 'includeMoss', label: 'Wet Moss' },
+  { key: 'includeStickyMoss', label: 'Sticky Moss' },
   { key: 'includeCracked', label: 'Cracked Slabs' },
   { key: 'includeDecoy', label: 'Decoy Pit' },
 ];

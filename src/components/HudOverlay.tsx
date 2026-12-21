@@ -1,5 +1,6 @@
 import {
   Clock,
+  Flame,
   HelpCircle,
   Lightbulb,
   Pause,
@@ -7,6 +8,7 @@ import {
   RotateCw,
   Shuffle,
   SlidersHorizontal,
+  Star,
   Undo2,
   Volume2,
   VolumeX,
@@ -18,6 +20,7 @@ interface HudOverlayProps {
   level: LevelDef;
   state: DynamicState;
   totalScore: number;
+  totalStars: number;
   streak: number;
   muted: boolean;
   canUndo: boolean;
@@ -39,6 +42,7 @@ export function HudOverlay({
   level,
   state,
   totalScore,
+  totalStars,
   streak,
   muted,
   canUndo,
@@ -136,13 +140,30 @@ export function HudOverlay({
               </span>
               <span className="font-display tabular-nums text-xl font-bold text-[#efe8d8]">
                 {totalScore}
-                {streak > 1 ? (
-                  <span className="ml-1 text-xs font-sans font-semibold text-[#e6be72]">
-                    ×{streak}
-                  </span>
-                ) : null}
               </span>
             </div>
+
+            <div className="hidden lg:flex flex-col leading-none">
+              <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-[#a7a093]">
+                Stars
+              </span>
+              <span className="font-display tabular-nums text-xl font-bold text-[#f0c06c] inline-flex items-center gap-1">
+                <Star className="h-3.5 w-3.5 fill-[#f0c06c] text-[#f7dca2]" />
+                {totalStars}
+              </span>
+            </div>
+
+            {streak > 0 && (
+              <div className="hidden md:flex flex-col leading-none">
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-[#a7a093]">
+                  Streak
+                </span>
+                <span className="font-display tabular-nums text-xl font-bold text-[#f0a44c] inline-flex items-center gap-0.5">
+                  <Flame className="h-3.5 w-3.5 fill-[#f0a44c] text-[#f7dca2]" />
+                  {streak}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

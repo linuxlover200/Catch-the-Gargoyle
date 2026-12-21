@@ -5,7 +5,7 @@ export interface GridPos {
   z: number;
 }
 
-export type TileKind = 'floor' | 'pillar' | 'trap' | 'moss' | 'cracked' | 'decoy';
+export type TileKind = 'floor' | 'pillar' | 'trap' | 'moss' | 'stickyMoss' | 'cracked' | 'decoy';
 
 export type GargoyleArchetype = 'stalker' | 'skitter' | 'echowing' | 'sentinel';
 
@@ -92,6 +92,13 @@ export interface SpringDef {
   distance: number;
 }
 
+export interface DeflectorDef {
+  id: string;
+  pos: GridPos;
+  /** 0 = '/' mirror (N<->E, S<->W), 1 = '\\' mirror (N<->W, S<->E) */
+  orientation: 0 | 1;
+}
+
 export interface SecondaryGargoyleDef {
   start: GridPos;
   archetype: GargoyleArchetype;
@@ -117,6 +124,7 @@ export interface LevelDef {
   chimes: ChimeDef[];
   portals: PortalPairDef[];
   springs?: SpringDef[];
+  deflectors?: DeflectorDef[];
   par: number;
   maxMoves: number;
   solution: PlayerAction[];
@@ -151,6 +159,7 @@ export interface DynamicState {
   stunnedTurns: number;
   windCooldowns: number[];
   chimeCooldowns: number[];
+  deflectorOrients?: Array<0 | 1>;
 }
 
 export type PlayerAction =
@@ -159,6 +168,7 @@ export type PlayerAction =
   | { type: 'toggleLever'; index: number }
   | { type: 'fireVent'; index: number }
   | { type: 'ringChime'; index: number }
+  | { type: 'rotateDeflector'; index: number }
   | { type: 'wait' };
 
 export type TurnEvent =
@@ -174,6 +184,8 @@ export type TurnEvent =
   | { kind: 'slabCrack'; pos: GridPos }
   | { kind: 'decoyBounce'; pos: GridPos }
   | { kind: 'springLaunch'; index: number; pos: GridPos; from: GridPos; to: GridPos; dir: Dir; gargoyleIdx?: number }
+  | { kind: 'deflectorRotate'; index: number; pos: GridPos; orientation: 0 | 1 }
+  | { kind: 'stickyHold'; pos: GridPos; gargoyleIdx?: number }
   | { kind: 'hedgeRustle'; pos: GridPos }
   | { kind: 'trapDoorToggle'; index: number; open: boolean }
   | { kind: 'caught'; pos: GridPos; gargoyleIdx?: number; reason?: 'trap' | 'trapdoor' }

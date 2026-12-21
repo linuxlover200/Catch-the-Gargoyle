@@ -19,6 +19,7 @@ import {
 import {
   applyPlayerAction,
   calculateLevelScore,
+  calculateStars,
   canWallEjectOnDelta,
   createInitialState,
 } from './game/rules';
@@ -57,6 +58,7 @@ export default function App() {
   const [salt, setSalt] = useState(0);
   const [hoverHint, setHoverHint] = useState<string | null>(null);
   const [lastRoundScore, setLastRoundScore] = useState(0);
+  const [lastRoundStars, setLastRoundStars] = useState<1 | 2 | 3>(1);
   const [outcome, setOutcome] = useState<'won' | 'lost'>('won');
   const [webglError, setWebglError] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
@@ -190,6 +192,7 @@ export default function App() {
     if (next.status === 'won') {
       const prevSave = saveRef.current;
       const newStreak = prevSave.streak + 1;
+      const stars = calculateStars(next.moves, curLevel.par);
       const roundScore = calculateLevelScore(
         curLevel.levelNumber,
         next.moves,
@@ -197,14 +200,26 @@ export default function App() {
         newStreak
       );
       const newTotal = prevSave.totalScore + roundScore;
+      const nextLevelStars = { ...prevSave.levelStars };
+      if (!isCustomRef.current) {
+        nextLevelStars[curLevel.levelNumber] = Math.max(
+          nextLevelStars[curLevel.levelNumber] ?? 0,
+          stars
+        );
+      }
+      const campaignTotalStars = Object.values(nextLevelStars).reduce((a, b) => a + b, 0);
       const updatedSave: SaveData = {
         ...prevSave,
         highestLevel: Math.max(prevSave.highestLevel, curLevel.levelNumber + 1),
         totalScore: newTotal,
         bestScore: Math.max(prevSave.bestScore, newTotal),
         streak: newStreak,
+        bestStreak: Math.max(prevSave.bestStreak, newStreak),
+        levelStars: nextLevelStars,
+        totalStars: Math.max(prevSave.totalStars, campaignTotalStars),
       };
       setLastRoundScore(roundScore);
+      setLastRoundStars(stars);
       setSave(updatedSave);
       persistSave(updatedSave);
       setHoverHint(null);
@@ -493,6 +508,7 @@ export default function App() {
           level={level}
           state={gameState}
           totalScore={save.totalScore}
+          totalStars={save.totalStars}
           streak={save.streak}
           muted={save.muted}
           canUndo={history.length > 0}
@@ -561,9 +577,12 @@ export default function App() {
           outcome={outcome}
           level={level}
           moves={gameState.moves}
+          stars={lastRoundStars}
           roundScore={lastRoundScore}
           bestScore={save.bestScore}
           streak={save.streak}
+          bestStreak={save.bestStreak}
+          totalStars={save.totalStars}
           onNextLevel={() => loadSpecificLevel(level.levelNumber + 1, 0, true)}
           onRetry={handleRestart}
           onNewBoard={() => {

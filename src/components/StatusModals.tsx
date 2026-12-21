@@ -1,3 +1,4 @@
+import { Flame, Star } from 'lucide-react';
 import type { LevelDef } from '../game/types';
 import { CagedGargoylePreview } from './CagedGargoylePreview';
 
@@ -67,9 +68,12 @@ interface OutcomeModalProps {
   outcome: 'won' | 'lost';
   level: LevelDef;
   moves: number;
+  stars: number;
   roundScore: number;
   bestScore: number;
   streak: number;
+  bestStreak: number;
+  totalStars: number;
   onNextLevel: () => void;
   onRetry: () => void;
   onNewBoard: () => void;
@@ -80,9 +84,12 @@ export function OutcomeModal({
   outcome,
   level,
   moves,
+  stars,
   roundScore,
   bestScore,
   streak,
+  bestStreak,
+  totalStars,
   onNextLevel,
   onRetry,
   onNewBoard,
@@ -91,6 +98,8 @@ export function OutcomeModal({
   const isWin = outcome === 'won';
   const parDiff = moves - level.par;
   const parText = parDiff <= 0 ? (parDiff === 0 ? 'Par' : `${Math.abs(parDiff)} under`) : `+${parDiff}`;
+  const starNote =
+    stars >= 3 ? 'Mastered · Par or better' : stars === 2 ? 'Sharp · Within 2 of par' : 'Courtyard Cleared';
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0f1217]/65 p-4">
@@ -113,13 +122,36 @@ export function OutcomeModal({
         </h2>
 
         {isWin && (
+          <div className="mt-2.5 flex flex-col items-center gap-1" aria-label={`${stars} out of 3 stars`}>
+            <div className="flex items-center justify-center gap-2">
+              {[1, 2, 3].map((n) => {
+                const earned = n <= stars;
+                return (
+                  <Star
+                    key={n}
+                    className={`h-7 w-7 transition-transform ${
+                      earned
+                        ? 'fill-[#f0c06c] text-[#f7dca2] drop-shadow-[0_0_10px_rgba(240,192,108,0.45)]'
+                        : 'fill-[#1e232b] text-[#5e594f]'
+                    } ${n === 2 ? '-translate-y-0.5 scale-110' : ''}`}
+                  />
+                );
+              })}
+            </div>
+            <span className="text-[11px] font-medium tracking-wide text-[#d8b976]">
+              {starNote}
+            </span>
+          </div>
+        )}
+
+        {isWin && (
           <CagedGargoylePreview
             archetype={level.archetype}
             secondArchetype={level.secondGargoyle?.archetype}
           />
         )}
 
-        <div className="mt-4 grid grid-cols-3 gap-2 border-y border-[#c4baa8]/15 py-3.5">
+        <div className="mt-3.5 grid grid-cols-3 gap-2 border-y border-[#c4baa8]/15 py-3">
           <div className="flex flex-col">
             <span className="text-[10px] uppercase tracking-[0.12em] text-[#9b9488]">
               Moves
@@ -131,23 +163,32 @@ export function OutcomeModal({
           </div>
           <div className="flex flex-col">
             <span className="text-[10px] uppercase tracking-[0.12em] text-[#9b9488]">
-              {isWin ? 'Earned' : 'Par'}
+              {isWin ? 'Streak' : 'Par'}
             </span>
-            <span className="font-display tabular-nums text-2xl font-bold text-[#efe8d8]">
-              {isWin ? `+${roundScore}` : level.par}
+            <span className="font-display tabular-nums text-2xl font-bold text-[#efe8d8] inline-flex items-center justify-center gap-1">
+              {isWin ? (
+                <>
+                  <Flame className="h-4 w-4 fill-[#f0a44c] text-[#f7dca2]" />
+                  {streak}
+                </>
+              ) : (
+                level.par
+              )}
             </span>
             <span className="text-[11px] text-[#a7a093]">
-              {isWin ? `Streak ${streak}` : `Max ${level.maxMoves}`}
+              {isWin ? `Best ${bestStreak}` : `Max ${level.maxMoves}`}
             </span>
           </div>
           <div className="flex flex-col">
             <span className="text-[10px] uppercase tracking-[0.12em] text-[#9b9488]">
-              Best
+              {isWin ? 'Earned' : 'Best'}
             </span>
             <span className="font-display tabular-nums text-2xl font-bold text-[#efe8d8]">
-              {bestScore}
+              {isWin ? `+${roundScore}` : bestScore}
             </span>
-            <span className="text-[11px] text-[#a7a093]">Saved</span>
+            <span className="text-[11px] text-[#a7a093]">
+              {isWin ? `${totalStars}★ total` : `Best streak ${bestStreak}`}
+            </span>
           </div>
         </div>
 

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   applyPlayerAction,
   calculateLevelScore,
+  calculateStars,
   createInitialState,
   getWallCells,
   isGateClosed,
+  reflectWindDir,
 } from './rules';
 import {
   DEFAULT_CUSTOM_OPTIONS,
@@ -442,4 +444,69 @@ test('spring launcher vaults gargoyle directly over a bush/hedge into the trap',
     ),
     'expected springLaunch event vaulting from (3,2) over hedge (2,2) into trap (1,2)'
   );
+});
+
+test('calculateStars awards 3 stars at/under par, 2 within +2, and 1 beyond', () => {
+  assert.equal(calculateStars(3, 5), 3);
+  assert.equal(calculateStars(5, 5), 3);
+  assert.equal(calculateStars(6, 5), 2);
+  assert.equal(calculateStars(7, 5), 2);
+  assert.equal(calculateStars(8, 5), 1);
+});
+
+test('rotating wind deflector bends gusts 90 degrees into the trap', () => {
+  assert.equal(reflectWindDir(0, 0), 1); // N -> E on '/'
+  assert.equal(reflectWindDir(0, 1), 3); // N -> W on '\\'
+  assert.equal(reflectWindDir(1, 0), 0); // E -> N on '/'
+  assert.equal(reflectWindDir(2, 1), 1); // S -> E on '\\'
+
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 4, z: 1 };
+  level.tiles[1][1] = 'floor';
+  level.tiles[1][4] = 'trap';
+  // Vent at (1,4) blowing North(0); deflector at (1,1) initially '\\' (1, sends wind West off board)
+  level.vents = [{ id: 'v0', pos: { x: 1, z: 4 }, dir: 0, power: 3, range: 5 }];
+  level.deflectors = [{ id: 'df0', pos: { x: 1, z: 1 }, orientation: 1 }];
+  level.gargoyleStart = { x: 2, z: 1 };
+  level.archetype = 'sentinel';
+
+  const s0 = createInitialState(level);
+  // Rotate deflector to '/' (0) so wind bends North -> East and blows gargoyle at (2,1) into trap (4,1)!
+  const s1 = applyPlayerAction(level, s0, { type: 'rotateDeflector', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.deflectorOrients?.[0], 0);
+  // Place gargoyle back on (2,1) so we isolate the bent wind test
+  s1.gargoyle = { x: 2, z: 1 };
+  s1.primaryCaught = false;
+  s1.status = 'playing';
+  const s2 = applyPlayerAction(level, s1, { type: 'fireVent', index: 0 });
+  assert.ok(s2);
+  assert.equal(s2.status, 'won');
+  assert.equal(s2.primaryCaught, true);
+  assert.ok(s2.lastEvent.some((ev) => ev.kind === 'windGust' && ev.dir === 1 && ev.hit));
+});
+
+test('sticky moss halts a skitter dash and holds the gargoyle for one turn', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 0, z: 2 };
+  level.tiles[1][1] = 'pillar';
+  level.tiles[3][1] = 'pillar';
+  level.tiles[2][0] = 'trap';
+  level.tiles[2][2] = 'stickyMoss';
+  level.archetype = 'skitter';
+  level.gargoyleStart = { x: 1, z: 2 };
+
+  const s0 = createInitialState(level);
+  // Turn 1: skitter flees East from trap (0,2), steps onto stickyMoss at (2,2), must halt instead of dashing to (3,2)!
+  const s1 = applyPlayerAction(level, s0, { type: 'wait' });
+  assert.ok(s1);
+  assert.deepEqual(s1.gargoyle, { x: 2, z: 2 });
+  assert.equal(s1.stunnedTurns, 1);
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'stickyHold'));
+
+  // Turn 2: gargoyle is stuck and skips moving off stickyMoss
+  const s2 = applyPlayerAction(level, s1, { type: 'wait' });
+  assert.ok(s2);
+  assert.deepEqual(s2.gargoyle, { x: 2, z: 2 });
+  assert.equal(s2.stunnedTurns, 0);
 });

@@ -18,10 +18,12 @@ export interface StoneMaterialLibrary {
   iron: THREE.MeshStandardMaterial;
   bronze: THREE.MeshStandardMaterial;
   moss: THREE.MeshStandardMaterial;
+  stickyMoss: THREE.MeshStandardMaterial;
   cracked: THREE.MeshStandardMaterial;
   ember: THREE.MeshStandardMaterial;
   emberCore: THREE.MeshStandardMaterial;
   decoyRune: THREE.MeshStandardMaterial;
+  deflectorMirror: THREE.MeshStandardMaterial;
   channelMat: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
   windRune: THREE.MeshStandardMaterial;
   portalRune: THREE.MeshStandardMaterial;
@@ -164,6 +166,22 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
     metalness: 0.04,
   });
 
+  const stickyMoss = new THREE.MeshStandardMaterial({
+    color: 0x6b6a2c,
+    emissive: 0x242207,
+    emissiveIntensity: 0.25,
+    roughness: 0.62,
+    metalness: 0.08,
+  });
+
+  const deflectorMirror = new THREE.MeshStandardMaterial({
+    color: 0xcfe8f2,
+    emissive: 0x4b8eab,
+    emissiveIntensity: 0.55,
+    roughness: 0.14,
+    metalness: 0.85,
+  });
+
   const decoyRune = new THREE.MeshStandardMaterial({
     color: 0x3c918e,
     emissive: 0x266a69,
@@ -260,10 +278,12 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
     iron,
     bronze,
     moss,
+    stickyMoss,
     cracked,
     ember,
     emberCore,
     decoyRune,
+    deflectorMirror,
     channelMat: [ch0, ch1],
     windRune,
     portalRune,
@@ -282,10 +302,12 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
       iron.dispose();
       bronze.dispose();
       moss.dispose();
+      stickyMoss.dispose();
       cracked.dispose();
       ember.dispose();
       emberCore.dispose();
       decoyRune.dispose();
+      deflectorMirror.dispose();
       ch0.dispose();
       ch1.dispose();
       windRune.dispose();
@@ -2209,4 +2231,121 @@ export function buildSpringLauncher(dir: Dir, mats: StoneMaterialLibrary): Sprin
   group.add(dirPivot);
 
   return { group, plate, coil };
+}
+
+export interface DeflectorRig {
+  group: THREE.Group;
+  vane: THREE.Group;
+}
+
+/**
+ * Hand-carved rotating Wind Deflector pedestal with an angled steel-blue mirror vane.
+ * orientation 0 ('/'): +PI/4 yaw (N<->E, S<->W)
+ * orientation 1 ('\\'): -PI/4 yaw (N<->W, S<->E)
+ */
+export function buildWindDeflector(
+  orientation: 0 | 1,
+  mats: StoneMaterialLibrary
+): DeflectorRig {
+  const group = new THREE.Group();
+
+  // Carved octagonal stone pedestal base
+  const plinth = new THREE.Mesh(
+    carveStoneGeo(new THREE.CylinderGeometry(0.38, 0.43, 0.14, 8), 0.006, 9.2, 2.4),
+    mats.basalt
+  );
+  plinth.position.y = 0.07;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  group.add(plinth);
+
+  // Bronze turntable ring marking that this piece rotates on tap
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.34, 0.022, 8, 24),
+    mats.bronze
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.145;
+  group.add(ring);
+
+  // Rotating mirror vane assembly
+  const vane = new THREE.Group();
+  vane.position.y = 0.15;
+
+  const spindle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.08, 0.16, 10),
+    mats.bronze
+  );
+  spindle.position.y = 0.08;
+  spindle.castShadow = true;
+  vane.add(spindle);
+
+  // Forged iron mirror frame
+  const frame = new THREE.Mesh(
+    new RoundedBoxGeometry(0.84, 0.56, 0.11, 2, 0.022),
+    mats.iron
+  );
+  frame.position.y = 0.32;
+  frame.castShadow = true;
+  frame.receiveShadow = true;
+  vane.add(frame);
+
+  // Double-sided burnished reflective wind-mirror plates
+  const plateGeo = new THREE.BoxGeometry(0.72, 0.42, 0.145);
+  const plate = new THREE.Mesh(plateGeo, mats.deflectorMirror);
+  plate.position.y = 0.32;
+  vane.add(plate);
+
+  // Glowing wind-rune edge rails along top & bottom of mirror so angle reads instantly
+  const edgeGeo = new THREE.BoxGeometry(0.76, 0.035, 0.15);
+  const topEdge = new THREE.Mesh(edgeGeo, mats.windRune);
+  topEdge.position.y = 0.54;
+  const botEdge = new THREE.Mesh(edgeGeo, mats.windRune);
+  botEdge.position.y = 0.1;
+  vane.add(topEdge, botEdge);
+
+  // Decorative carved finial knob
+  const knob = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), mats.bronze);
+  knob.position.y = 0.66;
+  vane.add(knob);
+
+  vane.rotation.y = orientation === 0 ? Math.PI / 4 : -Math.PI / 4;
+  group.add(vane);
+
+  return { group, vane };
+}
+
+/**
+ * Raised amber-olive briar moss cushions & tacky beads that distinguish Sticky Moss
+ * from flat slippery Wet Moss at a single glance.
+ */
+export function buildStickyMossTufts(
+  mats: StoneMaterialLibrary,
+  seed: number
+): THREE.Group {
+  const g = new THREE.Group();
+  const puffGeo = new THREE.DodecahedronGeometry(1, 1);
+  const beadGeo = new THREE.SphereGeometry(0.04, 8, 6);
+
+  const tuftCount = 6;
+  for (let i = 0; i < tuftCount; i++) {
+    const a = seededRand(seed * 13 + i * 7.1) * Math.PI * 2;
+    const r = 0.12 + seededRand(seed * 5 + i * 3.7) * 0.25;
+    const puff = new THREE.Mesh(puffGeo, mats.stickyMoss);
+    const sx = 0.11 + seededRand(seed + i * 11.3) * 0.09;
+    const sy = 0.045 + seededRand(seed + i * 17.9) * 0.04;
+    const sz = 0.1 + seededRand(seed + i * 19.1) * 0.09;
+    puff.scale.set(sx, sy, sz);
+    puff.position.set(Math.cos(a) * r, sy * 0.6, Math.sin(a) * r);
+    puff.receiveShadow = true;
+    puff.castShadow = true;
+    g.add(puff);
+
+    if (i % 2 === 0) {
+      const bead = new THREE.Mesh(beadGeo, mats.channelMat[0]);
+      bead.position.set(Math.cos(a) * r, sy * 1.15, Math.sin(a) * r);
+      g.add(bead);
+    }
+  }
+  return g;
 }

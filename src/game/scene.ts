@@ -16,13 +16,16 @@ import {
   buildPortalArch,
   buildSlidingWall,
   buildSpringLauncher,
+  buildStickyMossTufts,
   buildTrapDoor,
   buildTrapRig,
   buildTurnstile,
+  buildWindDeflector,
   buildWindVent,
   carveStoneGeo,
   createStoneMaterials,
   dirToYaw,
+  type DeflectorRig,
   type GargoyleRig,
   type SpringRig,
   type StoneMaterialLibrary,
@@ -123,6 +126,8 @@ export class CatchTheGargoyleScene {
   private trapDoorRigs: TrapDoorRig[] = [];
   private springRigs: SpringRig[] = [];
   private springLaunchAnim: number[] = [];
+  private deflectorRigs: DeflectorRig[] = [];
+  private deflectorAngles: number[] = [];
   private tetherGroup: THREE.Group | null = null;
   private floorMeshes: THREE.Mesh[] = [];
   private wallMeshes: THREE.Group[] = [];
@@ -649,6 +654,8 @@ export class CatchTheGargoyleScene {
     this.trapDoorRigs = [];
     this.springRigs = [];
     this.springLaunchAnim = [];
+    this.deflectorRigs = [];
+    this.deflectorAngles = [];
     if (this.tetherGroup) {
       this.tetherGroup.traverse((obj) => {
         if ((obj as THREE.Line).geometry) (obj as THREE.Line).geometry.dispose();
@@ -716,15 +723,23 @@ export class CatchTheGargoyleScene {
         const mat =
           kind === 'moss'
             ? this.mats.moss
-            : kind === 'cracked'
-              ? this.mats.cracked
-              : this.mats.limestone;
+            : kind === 'stickyMoss'
+              ? this.mats.stickyMoss
+              : kind === 'cracked'
+                ? this.mats.cracked
+                : this.mats.limestone;
         const slab = new THREE.Mesh(slabGeo, mat);
         const wp = this.gridToWorld(S, { x, z }, -0.12);
         slab.position.copy(wp);
         slab.receiveShadow = true;
         this.boardRoot.add(slab);
         this.floorMeshes.push(slab);
+
+        if (kind === 'stickyMoss') {
+          const tufts = buildStickyMossTufts(this.mats, x * 13 + z * 29 + 1);
+          tufts.position.set(wp.x, 0, wp.z);
+          this.boardRoot.add(tufts);
+        }
 
         if (kind === 'pillar') {
           const isObstacle = (tx: number, tz: number) =>
@@ -984,6 +999,33 @@ export class CatchTheGargoyleScene {
       });
     });
 
+    // 8b. Rotating Wind Deflectors (mirror vanes bending wind gusts 90°)
+    if (level.deflectors) {
+      level.deflectors.forEach((df, idx) => {
+        const curOrient: 0 | 1 = state.deflectorOrients?.[idx] ?? df.orientation;
+        const rig = buildWindDeflector(curOrient, this.mats);
+        const wp = this.gridToWorld(S, df.pos, 0);
+        rig.group.position.set(wp.x, 0, wp.z);
+        this.boardRoot.add(rig.group);
+        this.deflectorRigs.push(rig);
+        this.deflectorAngles.push(curOrient === 0 ? Math.PI / 4 : -Math.PI / 4);
+
+        const proxy = new THREE.Mesh(
+          new THREE.BoxGeometry(0.95, 0.96, 0.95),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        proxy.position.y = 0.44;
+        rig.group.add(proxy);
+        this.interactMeshes.push(proxy);
+        this.interactables.push({
+          mesh: proxy,
+          label: 'Wind Deflector · Tap to rotate 90°',
+          worldCenter: () => rig.group.position.clone().setY(0.05),
+          getAction: () => ({ type: 'rotateDeflector', index: idx }),
+        });
+      });
+    }
+
     // 9. Echo Chime Bells
     level.chimes.forEach((c, idx) => {
       const built = buildChime(this.mats);
@@ -1191,9 +1233,15 @@ export class CatchTheGargoyleScene {
         case 'windGust': {
           this.audio.playWindGust();
           const d = DIR_DELTAS[ev.dir];
+          let prevP = ev.pos;
           for (const p of ev.path) {
             const wp = this.gridToWorld(S, p, 0.42);
-            this.spawnDirectional(wp, new THREE.Vector3(d.x * 4.5, 0.4, d.z * 4.5), 0xb7dbe8, 5);
+            const sx = Math.sign(p.x - prevP.x);
+            const sz = Math.sign(p.z - prevP.z);
+            const vx = sx !== 0 || sz !== 0 ? sx : d.x;
+            const vz = sx !== 0 || sz !== 0 ? sz : d.z;
+            this.spawnDirectional(wp, new THREE.Vector3(vx * 4.5, 0.4, vz * 4.5), 0xb7dbe8, 5);
+            prevP = p;
           }
           if (ev.hit) this.trauma = Math.min(1, this.trauma + 0.35);
           break;
@@ -1248,6 +1296,18 @@ export class CatchTheGargoyleScene {
           const wp = this.gridToWorld(S, ev.pos, 0.22);
           this.spawnBurst(wp, 0xd9a74f, 12, 2.5);
           this.trauma = Math.min(1, this.trauma + 0.25);
+          break;
+        }
+        case 'deflectorRotate': {
+          this.audio.playLeverClick();
+          const wp = this.gridToWorld(S, ev.pos, 0.45);
+          this.spawnBurst(wp, 0x8dc2d9, 8, 1.8);
+          break;
+        }
+        case 'stickyHold': {
+          this.audio.playHedgeRustle();
+          const wp = this.gridToWorld(S, ev.pos, 0.16);
+          this.spawnBurst(wp, 0xb8a244, 10, 1.5);
           break;
         }
         case 'hedgeRustle': {
@@ -1809,6 +1869,23 @@ export class CatchTheGargoyleScene {
           rig.coil.scale.y = THREE.MathUtils.damp(rig.coil.scale.y, 1, 14, dt);
         }
       });
+
+      // Wind Deflector smooth 90° mirror vane swivel
+      if (this.level.deflectors) {
+        this.level.deflectors.forEach((df, i) => {
+          const rig = this.deflectorRigs[i];
+          if (!rig) return;
+          const curOrient: 0 | 1 = this.state!.deflectorOrients?.[i] ?? df.orientation;
+          const target = curOrient === 0 ? Math.PI / 4 : -Math.PI / 4;
+          this.deflectorAngles[i] = THREE.MathUtils.damp(
+            this.deflectorAngles[i] ?? target,
+            target,
+            13,
+            dt
+          );
+          rig.vane.rotation.y = this.deflectorAngles[i];
+        });
+      }
 
       // Chime bell swing
       this.chimeBells.forEach((bell, i) => {

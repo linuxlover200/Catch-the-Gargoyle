@@ -4,6 +4,7 @@ import { solutionUsesMechanism, solveLevel } from './solver';
 import {
   DIR_DELTAS,
   type ChimeDef,
+  type DeflectorDef,
   type Dir,
   type GargoyleArchetype,
   type GateChannel,
@@ -38,7 +39,9 @@ export interface CustomLevelOptions {
   includeVents: boolean;
   includeChimes: boolean;
   includeSprings: boolean;
+  includeDeflectors: boolean;
   includeMoss: boolean;
+  includeStickyMoss: boolean;
   includeCracked: boolean;
   includeDecoy: boolean;
 }
@@ -59,8 +62,10 @@ export const DEFAULT_CUSTOM_OPTIONS: CustomLevelOptions = {
   includeVents: true,
   includeChimes: true,
   includeSprings: true,
+  includeDeflectors: true,
   includeMoss: false,
-  includeCracked: false,
+  includeStickyMoss: true,
+  includeCracked: true,
   includeDecoy: false,
 };
 
@@ -133,18 +138,22 @@ function summarizeMechanics(level: LevelDef): string[] {
   if (level.chimes.length > 0) out.push('Echo Chime');
   if (level.portals.length > 0) out.push('Portal Arches');
   if (level.springs && level.springs.length > 0) out.push('Spring Launchers');
+  if (level.deflectors && level.deflectors.length > 0) out.push('Wind Deflectors');
   let hasMoss = false;
+  let hasStickyMoss = false;
   let hasCracked = false;
   let hasDecoy = false;
   for (let z = 0; z < level.size; z++) {
     for (let x = 0; x < level.size; x++) {
       const t = level.tiles[z][x];
       if (t === 'moss') hasMoss = true;
+      if (t === 'stickyMoss') hasStickyMoss = true;
       if (t === 'cracked') hasCracked = true;
       if (t === 'decoy') hasDecoy = true;
     }
   }
   if (hasMoss) out.push('Wet Moss');
+  if (hasStickyMoss) out.push('Sticky Briar Moss');
   if (hasCracked) out.push('Cracked Slabs');
   if (hasDecoy) out.push('Decoy Pit');
   return out;
@@ -598,6 +607,12 @@ function rotateLevel(level: LevelDef, rot: number): LevelDef {
     pos: rotatePos(sp.pos, s, r),
     dir: ((sp.dir + r) % 4) as Dir,
   }));
+  const deflectors: DeflectorDef[] | undefined = level.deflectors?.map((df) => ({
+    ...df,
+    pos: rotatePos(df.pos, s, r),
+    // Each 90° clockwise rotation flips '/' (0) <-> '\' (1)
+    orientation: (r % 2 === 1 ? (df.orientation === 0 ? 1 : 0) : df.orientation) as 0 | 1,
+  }));
   const secondGargoyle = level.secondGargoyle
     ? { ...level.secondGargoyle, start: rotatePos(level.secondGargoyle.start, s, r) }
     : undefined;
@@ -617,6 +632,7 @@ function rotateLevel(level: LevelDef, rot: number): LevelDef {
     chimes,
     portals,
     springs,
+    deflectors,
   };
 }
 
@@ -918,10 +934,22 @@ function buildRandomCandidate(
     }
   }
 
+  // 9b. Sticky Briar Moss tiles (holds gargoyle stuck for 1 turn)
+  const wantStickyMoss = custom ? custom.includeStickyMoss : levelNumber >= 3 && rng() < 0.78;
+  if (wantStickyMoss) {
+    const stickyCount = custom
+      ? Math.min(3, Math.max(1, Math.floor(size / 3)))
+      : Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
+    for (let i = 0; i < stickyCount; i++) {
+      const sm = takeFree((p) => manhattan(p, trap) >= 1 && manhattan(p, trap) <= 4);
+      if (sm) tiles[sm.z][sm.x] = 'stickyMoss';
+    }
+  }
+
   // 10. Cracked crumbling slabs
-  const wantCracked = custom ? custom.includeCracked : levelNumber >= 5;
+  const wantCracked = custom ? custom.includeCracked : levelNumber >= 3;
   if (wantCracked) {
-    const crackedCount = custom ? 2 : Math.min(3, 1 + Math.floor((levelNumber - 4) / 3));
+    const crackedCount = custom ? 2 : Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
     for (let i = 0; i < crackedCount; i++) {
       const c = takeFree();
       if (c) tiles[c.z][c.x] = 'cracked';
@@ -1025,6 +1053,43 @@ function buildRandomCandidate(
     if (placedSpring) springs.push(placedSpring);
   }
 
+  // 14c. Rotating Wind Deflectors (mirror vanes placed cleanly along a vent line!)
+  const deflectors: DeflectorDef[] = [];
+  const wantDeflectors = custom ? custom.includeDeflectors : levelNumber >= 4 && rng() < 0.75;
+  if (wantDeflectors && vents.length > 0) {
+    const v = vents[0];
+    const d = DIR_DELTAS[v.dir];
+    for (let step = 2; step <= Math.min(v.range, size - 2); step++) {
+      const tx = v.pos.x + d.x * step;
+      const tz = v.pos.z + d.z * step;
+      if (!inBounds(size, tx, tz)) break;
+      if (isOccupied(occupied, tx, tz) || tiles[tz][tx] !== 'floor') continue;
+      if (samePos({ x: tx, z: tz }, trap) || samePos({ x: tx, z: tz }, gargoyleStart)) continue;
+      // Pick initial orientation that bounces wind generally toward the interior/trap
+      const altA: Dir = v.dir === 0 ? 1 : v.dir === 1 ? 0 : v.dir === 2 ? 3 : 2;
+      const altB: Dir = v.dir === 0 ? 3 : v.dir === 3 ? 0 : v.dir === 2 ? 1 : 2;
+      const dA = manhattan({ x: tx + DIR_DELTAS[altA].x, z: tz + DIR_DELTAS[altA].z }, trap);
+      const dB = manhattan({ x: tx + DIR_DELTAS[altB].x, z: tz + DIR_DELTAS[altB].z }, trap);
+      const initOrient: 0 | 1 = dA <= dB ? 0 : 1;
+      deflectors.push({
+        id: `df${deflectors.length}`,
+        pos: { x: tx, z: tz },
+        orientation: initOrient,
+      });
+      markOccupied(occupied, tx, tz);
+      break;
+    }
+  } else if (wantDeflectors && custom?.includeDeflectors) {
+    const dp = takeFree((p) => manhattan(p, trap) >= 2 && manhattan(p, gargoyleStart) >= 2);
+    if (dp) {
+      deflectors.push({
+        id: `df${deflectors.length}`,
+        pos: dp,
+        orientation: rng() < 0.5 ? 0 : 1,
+      });
+    }
+  }
+
   // 15. Secondary Gargoyle
   let secondGargoyle: SecondaryGargoyleDef | undefined;
   const wantTwin = custom ? custom.twinGargoyles : levelNumber >= 8 && size >= 7 && levelNumber % 2 === 0;
@@ -1059,6 +1124,7 @@ function buildRandomCandidate(
     chimes,
     portals,
     springs: springs.length > 0 ? springs : undefined,
+    deflectors: deflectors.length > 0 ? deflectors : undefined,
     par: 0,
     maxMoves: 12,
     solution: [],

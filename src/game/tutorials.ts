@@ -15,9 +15,11 @@ export type MechanismId =
   | 'trapDoor'
   | 'dominoChain'
   | 'springLauncher'
+  | 'deflector'
   | 'twinTrap'
   | 'portal'
   | 'wetMoss'
+  | 'stickyMoss'
   | 'crackedSlab'
   | 'decoyPit';
 
@@ -132,8 +134,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Rune Gates & Levers',
     category: 'mechanism',
     accent: '#e6a84c',
-    summary: 'Inlaid colored stone strips link each lever directly to matching iron gates—amber links amber, teal links teal.',
-    tip: 'Follow the glowing floor conduit lines to see what opens.',
+    summary: 'Color-coded floor rings link each lever directly to matching iron gates—amber links amber, teal links teal.',
+    tip: 'Match the ring colors around levers, plates, and gates to see what opens.',
   },
   pressurePlate: {
     id: 'pressurePlate',
@@ -156,7 +158,7 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Domino Chain',
     category: 'mechanism',
     accent: '#ffd06e',
-    summary: 'Golden curved arcs link levers or pressure plates straight to a vent, chime, or turnstile so one move fires both.',
+    summary: 'Matching bright floor rings link levers or pressure plates straight to a vent, chime, or turnstile so one move fires both.',
     tip: 'Trigger the linked lever or park a wall on the plate for a chain combo.',
   },
   springLauncher: {
@@ -166,6 +168,14 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     accent: '#e6be72',
     summary: 'Bronze coil pad that vaults any gargoyle straight over bushes, hedges, and walls to the marked landing ring.',
     tip: 'Knock or lure a gargoyle onto the arrow pad to launch it across barriers!',
+  },
+  deflector: {
+    id: 'deflector',
+    title: 'Wind Deflector',
+    category: 'mechanism',
+    accent: '#8dc2d9',
+    summary: 'An angled stone mirror vane. Tap it to rotate 90°—any wind gust that hits the mirror bends sharply around the corner!',
+    tip: 'Aim deflectors to bank wind gusts around hedges straight into the trap.',
   },
   twinTrap: {
     id: 'twinTrap',
@@ -190,6 +200,14 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     accent: '#69a870',
     summary: 'Slippery mossy flagstones make gargoyles slide extra tiles forward until they hit dry stone or an obstacle.',
     tip: 'Combine wind gusts with moss strips for long cross-board slides.',
+  },
+  stickyMoss: {
+    id: 'stickyMoss',
+    title: 'Sticky Briar Moss',
+    category: 'tile',
+    accent: '#c29b4a',
+    summary: 'Thick tacky amber-olive moss that stops any gargoyle in its tracks and holds it stuck for 1 full turn.',
+    tip: 'Wind blasts and wall shoves can still push a gargoyle right off sticky moss!',
   },
   crackedSlab: {
     id: 'crackedSlab',
@@ -222,11 +240,13 @@ export const ALL_MECHANISM_ORDER: MechanismId[] = [
   'dominoChain',
   'twinTrap',
   'springLauncher',
+  'deflector',
   'turnstile',
   'gateLever',
   'pressurePlate',
   'portal',
   'wetMoss',
+  'stickyMoss',
   'crackedSlab',
   'decoyPit',
 ];
@@ -263,12 +283,14 @@ export function getMechanismsInLevel(level: LevelDef): MechanismId[] {
     add('dominoChain');
   }
   if (level.springs && level.springs.length > 0) add('springLauncher');
+  if (level.deflectors && level.deflectors.length > 0) add('deflector');
   if (level.portals.length > 0) add('portal');
 
   for (let z = 0; z < level.size; z++) {
     for (let x = 0; x < level.size; x++) {
       const t = level.tiles[z][x];
       if (t === 'moss') add('wetMoss');
+      if (t === 'stickyMoss') add('stickyMoss');
       if (t === 'cracked') add('crackedSlab');
       if (t === 'decoy') add('decoyPit');
     }
