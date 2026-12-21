@@ -1863,6 +1863,10 @@ export function buildChime(
   const bellBody = new THREE.Mesh(new THREE.LatheGeometry(bellProfile, 40), bellMat);
   bellBody.castShadow = true;
 
+  const bellInteriorCap = new THREE.Mesh(new THREE.CircleGeometry(0.12, 40), bellMat);
+  bellInteriorCap.rotation.x = Math.PI / 2;
+  bellInteriorCap.position.y = -0.32;
+
   const lipRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.018, 14, 40), accentMat ?? mats.bronze);
   lipRing.rotation.x = Math.PI / 2;
   lipRing.position.y = -0.41;
@@ -1870,7 +1874,7 @@ export function buildChime(
   const clapper = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 12), mats.iron);
   clapper.position.y = -0.46;
 
-  bell.add(bellBody, lipRing, clapper);
+  bell.add(bellBody, bellInteriorCap, lipRing, clapper);
   group.add(bell);
 
   return { group, bell };
