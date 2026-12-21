@@ -310,7 +310,7 @@ export class StoneAudioEngine {
     sub.stop(now + 0.42);
   }
 
-  public playDominoTick(): void {
+  public playLinkTick(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;

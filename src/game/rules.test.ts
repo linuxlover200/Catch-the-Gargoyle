@@ -128,7 +128,7 @@ test('one lever can toggle multiple color-coded portal pairs', () => {
   const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
   assert.ok(s1);
   assert.deepEqual(s1.portalActive, [true, true]);
-  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'dominoTrigger'));
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'linkTrigger'));
 });
 
 test('gargoyle direction prediction follows the actual turn when a linked portal is disabled', () => {
@@ -389,7 +389,7 @@ test('timed trap door opens on its cycle period and catches a gargoyle with trap
   );
 });
 
-test('chained domino trigger: sliding wall onto pressure plate fires linked wind vent into trap', () => {
+test('pressure plate activates its linked wind vent when covered by a sliding wall', () => {
   const level = makeEmptyLevel(5);
   level.trap = { x: 1, z: 1 };
   level.gargoyleStart = { x: 3, z: 1 };
@@ -413,7 +413,7 @@ test('chained domino trigger: sliding wall onto pressure plate fires linked wind
   const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 1 });
   assert.ok(s1);
   assert.equal(s1.status, 'won');
-  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'dominoTrigger'));
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'linkTrigger'));
 });
 
 test('twin gargoyles require both to be caught before winning the level', () => {

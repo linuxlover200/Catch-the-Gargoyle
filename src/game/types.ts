@@ -38,7 +38,7 @@ export interface GateDef {
   initiallyClosed: boolean;
 }
 
-export interface DominoLink {
+export interface MechanismLink {
   type: 'fireVent' | 'ringChime' | 'rotateTurnstile' | 'togglePortal';
   index: number;
 }
@@ -55,14 +55,14 @@ export interface LeverDef {
   id: string;
   pos: GridPos;
   channel: GateChannel;
-  triggers?: DominoLink[];
+  triggers?: MechanismLink[];
 }
 
 export interface PlateDef {
   id: string;
   pos: GridPos;
   channel: GateChannel;
-  triggers?: DominoLink[];
+  triggers?: MechanismLink[];
 }
 
 export interface WindVentDef {
@@ -180,7 +180,7 @@ export type TurnEvent =
   | { kind: 'turnstileRotate'; index: number; from: Dir; to: Dir; pushedGargoyle?: { from: GridPos; to: GridPos; gargoyleIdx?: number } }
   | { kind: 'leverToggle'; index: number; channel: GateChannel }
   | { kind: 'gateChange'; channel: GateChannel; closed: boolean }
-  | { kind: 'dominoTrigger'; from: GridPos; link: DominoLink }
+  | { kind: 'linkTrigger'; from: GridPos; link: MechanismLink }
   | { kind: 'windGust'; index: number; pos: GridPos; dir: Dir; hit: boolean; path: GridPos[] }
   | { kind: 'chimeRing'; index: number; pos: GridPos }
   | { kind: 'gargoyleMove'; gargoyleIdx?: number; path: GridPos[]; facing: Dir; hopped: boolean; teleported?: { from: GridPos; to: GridPos } }

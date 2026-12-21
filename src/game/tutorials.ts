@@ -13,7 +13,6 @@ export type MechanismId =
   | 'gateLever'
   | 'pressurePlate'
   | 'trapDoor'
-  | 'dominoChain'
   | 'springLauncher'
   | 'deflector'
   | 'twinTrap'
@@ -134,8 +133,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Rune Gates & Levers',
     category: 'mechanism',
     accent: '#e6a84c',
-    summary: 'Levers and plates match the color of the things they activate—yellow triggers yellow, teal triggers teal.',
-    tip: 'Look for matching yellow or teal caps on gates, bells, vents, and turnstiles.',
+    summary: 'Levers and plates activate matching-color mechanisms, and a single device can be linked to more than one thing.',
+    tip: 'Look for matching colors on gates, bells, vents, turnstiles, and portal lanterns.',
   },
   pressurePlate: {
     id: 'pressurePlate',
@@ -152,14 +151,6 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     accent: '#ee9b4b',
     summary: 'Hinged floor hatch that swings open on a repeating turn cycle. Glowing pips on its curb show the rhythm.',
     tip: 'Catch any gargoyle standing over it the turn it springs open!',
-  },
-  dominoChain: {
-    id: 'dominoChain',
-    title: 'Domino Chain',
-    category: 'mechanism',
-    accent: '#ffd06e',
-    summary: 'Levers and pressure plates activate linked gates, bells, wind vents, turnstiles, and portal pairs. Portal rings glow only while active.',
-    tip: 'One device can toggle several pairs; portal lantern colors show the linked lever or plate channel.',
   },
   springLauncher: {
     id: 'springLauncher',
@@ -237,7 +228,6 @@ export const ALL_MECHANISM_ORDER: MechanismId[] = [
   'wideWall',
   'ejectableWall',
   'trapDoor',
-  'dominoChain',
   'twinTrap',
   'springLauncher',
   'deflector',
@@ -276,12 +266,6 @@ export function getMechanismsInLevel(level: LevelDef): MechanismId[] {
   if (level.gates.length > 0 || level.levers.length > 0) add('gateLever');
   if (level.plates.length > 0) add('pressurePlate');
   if (level.trapDoors && level.trapDoors.length > 0) add('trapDoor');
-  if (
-    level.plates.some((p) => p.triggers && p.triggers.length > 0) ||
-    level.levers.some((l) => l.triggers && l.triggers.length > 0)
-  ) {
-    add('dominoChain');
-  }
   if (level.springs && level.springs.length > 0) add('springLauncher');
   if (level.deflectors && level.deflectors.length > 0) add('deflector');
   if (level.portals.length > 0) add('portal');

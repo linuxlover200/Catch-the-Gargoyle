@@ -1,13 +1,13 @@
 import {
   DIR_DELTAS,
   type Dir,
-  type DominoLink,
   type DynamicState,
   type GargoyleArchetype,
   type GargoyleRuntime,
   type GateChannel,
   type GridPos,
   type LevelDef,
+  type MechanismLink,
   type PlayerAction,
   type SlidingWallDef,
   type TrapDoorDef,
@@ -1092,16 +1092,16 @@ function fireWindVentInternal(
   });
 }
 
-function executeDominoLinks(
+function executeLinkedMechanisms(
   level: LevelDef,
   state: DynamicState,
   from: GridPos,
-  links: DominoLink[] | undefined,
+  links: MechanismLink[] | undefined,
   events: TurnEvent[]
 ): void {
   if (!links || links.length === 0) return;
   for (const link of links) {
-    events.push({ kind: 'dominoTrigger', from: { ...from }, link });
+    events.push({ kind: 'linkTrigger', from: { ...from }, link });
     if (link.type === 'fireVent' && level.vents[link.index]) {
       fireWindVentInternal(level, state, link.index, events, false);
     } else if (link.type === 'ringChime' && level.chimes[link.index]) {
@@ -1252,7 +1252,7 @@ export function applyPlayerAction(
       state.leverToggles[l.channel] = !state.leverToggles[l.channel];
       events.push({ kind: 'leverToggle', index: action.index, channel: l.channel });
       // Domino triggers chained to this lever fire immediately!
-      executeDominoLinks(level, state, l.pos, l.triggers, events);
+      executeLinkedMechanisms(level, state, l.pos, l.triggers, events);
       break;
     }
     case 'fireVent': {
@@ -1287,11 +1287,11 @@ export function applyPlayerAction(
       break;
   }
 
-  // Trigger domino chain links on newly pressed pressure plates!
+  // Trigger linked mechanisms on newly pressed pressure plates.
   for (const pi of steppedPlateIndices) {
     const plate = level.plates[pi];
     if (plate?.triggers) {
-      executeDominoLinks(level, state, plate.pos, plate.triggers, events);
+      executeLinkedMechanisms(level, state, plate.pos, plate.triggers, events);
     }
   }
 

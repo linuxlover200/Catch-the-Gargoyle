@@ -1756,8 +1756,8 @@ export class CatchTheGargoyleScene {
           }
           break;
         }
-        case 'dominoTrigger': {
-          this.audio.playDominoTick();
+        case 'linkTrigger': {
+          this.audio.playLinkTick();
           const wp = this.gridToWorld(S, ev.from, 0.25);
           this.spawnBurst(wp, 0xf2bc5a, 10, 2.2);
           this.spawnEffectRing(ev.from, 0xf2bc5a, 1.85, 0.5, 0.14, 0.2);

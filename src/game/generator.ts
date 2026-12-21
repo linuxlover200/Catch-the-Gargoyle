@@ -6,13 +6,13 @@ import {
   type ChimeDef,
   type DeflectorDef,
   type Dir,
-  type DominoLink,
   type GargoyleArchetype,
   type GateChannel,
   type GateDef,
   type GridPos,
   type LevelDef,
   type LeverDef,
+  type MechanismLink,
   type PlateDef,
   type PortalPairDef,
   type SecondaryGargoyleDef,
@@ -33,7 +33,6 @@ export interface CustomLevelOptions {
   includeWideWalls: boolean;
   includeEjectable: boolean;
   includeTrapDoors: boolean;
-  includeDominoes: boolean;
   includePortals: boolean;
   includeGates: boolean;
   includeTurnstiles: boolean;
@@ -56,7 +55,6 @@ export const DEFAULT_CUSTOM_OPTIONS: CustomLevelOptions = {
   includeWideWalls: true,
   includeEjectable: true,
   includeTrapDoors: true,
-  includeDominoes: true,
   includePortals: false,
   includeGates: true,
   includeTurnstiles: true,
@@ -122,12 +120,6 @@ function summarizeMechanics(level: LevelDef): string[] {
   if (level.archetype === 'sentinel') out.push('Patrol Gargoyle');
   if (level.secondGargoyle) out.push('Twin Gargoyles');
   if (level.trapDoors && level.trapDoors.length > 0) out.push('Timed Trap Doors');
-  if (
-    level.plates.some((p) => p.triggers && p.triggers.length > 0) ||
-    level.levers.some((l) => l.triggers && l.triggers.length > 0)
-  ) {
-    out.push('Domino Chains');
-  }
   if (level.walls.length > 0) out.push('Sliding Walls');
   if (level.walls.some((w) => (w.span ?? 1) > 1)) out.push('Wide Barriers');
   if (level.walls.some((w) => w.ejectable)) out.push('Ejectable Walls');
@@ -302,7 +294,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
   level.vents = vents.map((e) => e.v);
   level.deflectors = deflectors.length > 0 ? deflectors : undefined;
 
-  const remapLinks = (links: DominoLink[] | undefined) => {
+  const remapLinks = (links: MechanismLink[] | undefined) => {
     if (!links) return undefined;
     const mapped = links.flatMap((link) => {
       if (link.type === 'fireVent') {
@@ -348,7 +340,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
       portalIndexMap.set(index, portalIndexMap.size);
       return [p];
     });
-    const remapPortalLinks = (links: DominoLink[] | undefined) =>
+    const remapPortalLinks = (links: MechanismLink[] | undefined) =>
       links?.flatMap((link) => {
         if (link.type !== 'togglePortal') return [link];
         const index = portalIndexMap.get(link.index);
@@ -548,7 +540,7 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
     vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 4, range: 5 });
     chimes.push({ id: 'c0', pos: { x: 4, z: 0 } });
   } else if (levelNumber === 4) {
-    // Signature Domino Chain + Timed Trap Door Showcase!
+    // Linked mechanisms and timed trap door showcase.
     for (let z = 0; z < size; z++) {
       for (let x = 0; x < size; x++) tiles[z][x] = 'floor';
     }
@@ -562,7 +554,7 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
     trapDoors.push({ id: 'td0', pos: { x: 2, z: 3 }, period: 2, offset: 1 });
     // Wind vent aimed West across row 1 toward trap
     vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 4, range: 5 });
-    // Pressure plate linked directly to fire Wind Vent v0 in a domino chain!
+    // Pressure plate linked directly to fire Wind Vent v0.
     plates.push({
       id: 'pl0',
       pos: { x: 3, z: 4 },
@@ -580,7 +572,7 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
       ],
       initialSlot: 0,
     });
-    // Lever on channel 0 chained to chime bell
+    // Lever on channel 0 linked to the chime bell.
     chimes.push({ id: 'c0', pos: { x: 4, z: 0 } });
     levers.push({
       id: 'l0',
@@ -1141,7 +1133,7 @@ function buildRandomCandidate(
       gates.push({ id: `g${gates.length}`, pos: gPos, channel, initiallyClosed: rng() < 0.6 });
       levers.push({ id: `l${levers.length}`, pos: lPos, channel });
 
-      const wantPlate = custom ? custom.includeDominoes || rng() < 0.8 : levelNumber >= 5 && rng() < 0.7;
+      const wantPlate = custom ? rng() < 0.8 : levelNumber >= 5 && rng() < 0.7;
       if (wantPlate) {
         const pChannel: GateChannel = (custom ? size >= 7 : levelNumber >= 7) && rng() < 0.5 ? 1 : 0;
         const pPos = takeFree((p) => manhattan(p, gargoyleStart) <= 3);
@@ -1224,11 +1216,10 @@ function buildRandomCandidate(
     }
   }
 
-  // 14. Chained Domino links on plates/levers
-  const wantDomino = custom ? custom.includeDominoes : levelNumber >= 6 && rng() < 0.7;
-  if (wantDomino) {
+  // Randomly assign one or more linked mechanisms to levers and pressure plates.
+  {
     const sources = [...levers, ...plates];
-    const targets: DominoLink[] = [
+    const targets: MechanismLink[] = [
       ...vents.map((_, index) => ({ type: 'fireVent' as const, index })),
       ...chimes.map((_, index) => ({ type: 'ringChime' as const, index })),
       ...turnstiles.map((_, index) => ({ type: 'rotateTurnstile' as const, index })),

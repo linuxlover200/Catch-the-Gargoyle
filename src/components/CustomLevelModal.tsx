@@ -41,7 +41,6 @@ type MechKey =
   | 'includeTurnstiles'
   | 'includeGates'
   | 'includeTrapDoors'
-  | 'includeDominoes'
   | 'includeSprings'
   | 'includePortals'
   | 'includeMoss'
@@ -56,7 +55,6 @@ const MECHANISMS: Array<{ key: MechKey; label: string }> = [
   { key: 'includeTurnstiles', label: 'Turnstiles' },
   { key: 'includeGates', label: 'Gates & Levers' },
   { key: 'includeTrapDoors', label: 'Trap Doors' },
-  { key: 'includeDominoes', label: 'Domino Chains' },
   { key: 'includeSprings', label: 'Spring Launchers' },
   { key: 'includePortals', label: 'Portals' },
   { key: 'includeMoss', label: 'Wet Moss' },
