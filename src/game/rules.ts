@@ -464,18 +464,15 @@ export function isPortalEndActive(
   portalIndex: number,
   end: 'a' | 'b'
 ): boolean {
-  const isLinked = (source: { triggers?: MechanismLink[] }) =>
-    source.triggers?.some(
-      (link) => link.type === 'togglePortal' && link.index === portalIndex && link.end === end
-    ) ?? false;
-  const leverControllers = level.levers.filter(isLinked);
-  const plateControllers = level.plates.filter(isLinked);
+  const controllers = [...level.levers, ...level.plates]
+    .filter((source) =>
+      source.triggers?.some(
+        (link) => link.type === 'togglePortal' && link.index === portalIndex && link.end === end
+      )
+    )
+    .map((source) => source.channel);
 
-  return (
-    (leverControllers.length === 0 && plateControllers.length === 0) ||
-    (leverControllers.every((lever) => state.leverToggles[lever.channel]) &&
-      plateControllers.every((plate) => isPlatePressed(level, state, plate)))
-  );
+  return controllers.length === 0 || controllers.every((channel) => state.channelClosedOverride[channel]);
 }
 
 function advanceAlongDirection(

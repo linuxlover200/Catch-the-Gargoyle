@@ -147,7 +147,7 @@ test('portal pairs require both independently controlled ends to be active', () 
   assert.ok(s1.lastEvent.some((ev) => ev.kind === 'linkTrigger'));
 });
 
-test('a linked portal lever toggles its end independently of a same-channel pressure plate', () => {
+test('a same-channel pressure plate toggles a lever-linked portal through the shared channel', () => {
   const level = makeEmptyLevel(6);
   level.initialLeverToggles = [true, false];
   level.levers.push({
@@ -168,12 +168,12 @@ test('a linked portal lever toggles its end independently of a same-channel pres
   const s0 = createInitialState(level);
   assert.equal(s0.leverToggles[0], true);
   assert.equal(s0.channelClosedOverride[0], false);
-  assert.equal(isPortalEndActive(level, s0, 0, 'a'), true);
+  assert.equal(isPortalEndActive(level, s0, 0, 'a'), false);
 
   const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
   assert.ok(s1);
   assert.equal(s1.channelClosedOverride[0], true);
-  assert.equal(isPortalEndActive(level, s1, 0, 'a'), false);
+  assert.equal(isPortalEndActive(level, s1, 0, 'a'), true);
 });
 
 test('gargoyle direction prediction follows the actual turn after activating a linked portal end', () => {
