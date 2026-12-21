@@ -1664,7 +1664,7 @@ export function buildLever(channel: GateChannel, mats: StoneMaterialLibrary): {
 
   const knobGeo =
     channel === 0
-      ? new THREE.OctahedronGeometry(0.14, 1)
+      ? new THREE.OctahedronGeometry(0.14, 3)
       : new THREE.SphereGeometry(0.125, 20, 16);
   const knob = new THREE.Mesh(knobGeo, mats.channelMat[channel]);
   knob.position.y = 0.62;
@@ -1862,7 +1862,10 @@ export function buildChime(
   return { group, bell };
 }
 
-export function buildPortalArch(mats: StoneMaterialLibrary): {
+export function buildPortalArch(
+  mats: StoneMaterialLibrary,
+  accentMat: THREE.Material = mats.portalRune
+): {
   group: THREE.Group;
   ring: THREE.Mesh;
 } {
@@ -1888,14 +1891,14 @@ export function buildPortalArch(mats: StoneMaterialLibrary): {
     const col = new THREE.Mesh(colGeo, mats.bronze);
     col.rotation.x = Math.PI / 2;
     col.position.set(ox, 0.68, oz);
-    const cap = new THREE.Mesh(capGeo, mats.portalRune);
+    const cap = new THREE.Mesh(capGeo, accentMat);
     cap.scale.set(0.85, 1.4, 0.85);
     cap.position.set(ox, 0.88, oz);
     group.add(ob, col, cap);
   }
 
   // Smooth spinning glowing portal torus ring
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.036, 14, 36), mats.portalRune);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.036, 14, 36), accentMat);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 0.1;
   group.add(ring);

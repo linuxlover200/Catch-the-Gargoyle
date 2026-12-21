@@ -44,7 +44,7 @@ export function getWallEjectDir(w: SlidingWallDef): Dir {
   return w.axis === 'x' ? 1 : 2;
 }
 
-export function canWallEjectOnDelta(w: SlidingWallDef, curSlot: number, delta: 1 | -1): boolean {
+export function canWallEjectOnDelta(w: SlidingWallDef, curSlot: number, delta: number): boolean {
   if (!w.ejectable || curSlot < 0) return false;
   const end = w.ejectEnd ?? 'end';
   if (end === 'end' && delta === 1 && curSlot === w.slots.length - 1) return true;
@@ -216,6 +216,7 @@ export function createInitialState(level: LevelDef): DynamicState {
     turnstileDirs: level.turnstiles.map((t) => t.initialDir),
     leverToggles: [false, false],
     channelClosedOverride: [false, false],
+    portalActive: level.portals.map(() => true),
     crackedBroken: new Array(level.size * level.size).fill(false),
     moves: 0,
     status: 'playing',
@@ -258,6 +259,7 @@ export function cloneState(s: DynamicState): DynamicState {
     turnstileDirs: s.turnstileDirs.slice(),
     leverToggles: [s.leverToggles[0], s.leverToggles[1]],
     channelClosedOverride: [s.channelClosedOverride[0], s.channelClosedOverride[1]],
+    portalActive: s.portalActive.slice(),
     crackedBroken: s.crackedBroken.slice(),
     moves: s.moves,
     status: s.status,
@@ -427,7 +429,9 @@ export function isCellSolidForWall(
 }
 
 export function findPortalExit(level: LevelDef, state: DynamicState, pos: GridPos): GridPos | null {
-  for (const p of level.portals) {
+  for (let i = 0; i < level.portals.length; i++) {
+    if (!state.portalActive[i]) continue;
+    const p = level.portals[i];
     if (samePos(pos, p.a)) {
       if (!isCellSolidForGargoyle(level, state, p.b.x, p.b.z)) {
         return { ...p.b };
@@ -839,35 +843,54 @@ export function isActionLegal(
       const w = level.walls[action.wallIndex];
       if (!w) return false;
       const curSlot = state.wallSlots[action.wallIndex];
-      if (curSlot < 0) return false;
-      if (canWallEjectOnDelta(w, curSlot, action.delta)) return true;
-      const nextSlot = curSlot + action.delta;
-      if (nextSlot < 0 || nextSlot >= w.slots.length) return false;
-      const nextCells = getWallCells(w, nextSlot);
-      if (!nextCells.every((c) => !isCellSolidForWall(level, state, action.wallIndex, c.x, c.z))) {
-        return false;
-      }
-      // Walls may shove a gargoyle if the tile behind it is clear, but may never crush it!
-      const from = w.slots[curSlot];
-      const to = w.slots[nextSlot];
-      const pushDx = Math.sign(to.x - from.x);
-      const pushDz = Math.sign(to.z - from.z);
-      const count = getGargoyleCount(state);
-      for (let gi = 0; gi < count; gi++) {
-        if (!isGargoyleActive(state, gi)) continue;
-        const gp = getGargoylePos(state, gi);
-        if (!nextCells.some((c) => samePos(c, gp))) continue;
-        const bx = gp.x + pushDx;
-        const bz = gp.z + pushDz;
-        const nextOccupiedByWall = nextCells.some((c) => c.x === bx && c.z === bz);
+      if (curSlot < 0 || !Number.isInteger(action.delta) || action.delta === 0) return false;
+
+      const direction = Math.sign(action.delta) as 1 | -1;
+      const steps = Math.abs(action.delta);
+      if (steps === 1 && canWallEjectOnDelta(w, curSlot, direction)) return true;
+
+      const simulated = cloneState(state);
+      for (let step = 0; step < steps; step++) {
+        const slot = simulated.wallSlots[action.wallIndex];
+        const nextSlot = slot + direction;
+        if (nextSlot < 0 || nextSlot >= w.slots.length) return false;
+        const nextCells = getWallCells(w, nextSlot);
         if (
-          nextOccupiedByWall ||
-          !inBounds(level.size, bx, bz) ||
-          isCellSolidForGargoyle(level, state, bx, bz) ||
-          isAnyOtherGargoyleAt(state, gi, bx, bz)
+          !nextCells.every(
+            (c) => !isCellSolidForWall(level, simulated, action.wallIndex, c.x, c.z)
+          )
         ) {
           return false;
         }
+
+        const from = w.slots[slot];
+        const to = w.slots[nextSlot];
+        const pushDx = Math.sign(to.x - from.x);
+        const pushDz = Math.sign(to.z - from.z);
+        const count = getGargoyleCount(simulated);
+        for (let gi = 0; gi < count; gi++) {
+          if (!isGargoyleActive(simulated, gi)) continue;
+          const gp = getGargoylePos(simulated, gi);
+          if (!nextCells.some((c) => samePos(c, gp))) continue;
+          const bx = gp.x + pushDx;
+          const bz = gp.z + pushDz;
+          if (
+            nextCells.some((c) => c.x === bx && c.z === bz) ||
+            !inBounds(level.size, bx, bz) ||
+            isCellSolidForGargoyle(level, simulated, bx, bz) ||
+            isAnyOtherGargoyleAt(simulated, gi, bx, bz)
+          ) {
+            return false;
+          }
+          setGargoylePos(simulated, gi, { x: bx, z: bz });
+          if (
+            level.tiles[bz][bx] === 'trap' ||
+            getOpenTrapDoorAt(level, simulated.moves, bx, bz)
+          ) {
+            markGargoyleCaught(simulated, gi);
+          }
+        }
+        simulated.wallSlots[action.wallIndex] = nextSlot;
       }
       return true;
     }
@@ -919,10 +942,20 @@ export function isActionLegal(
 export function listLegalActions(level: LevelDef, state: DynamicState): PlayerAction[] {
   const actions: PlayerAction[] = [];
   for (let i = 0; i < level.walls.length; i++) {
-    const a1: PlayerAction = { type: 'slideWall', wallIndex: i, delta: 1 };
-    if (isActionLegal(level, state, a1)) actions.push(a1);
-    const a2: PlayerAction = { type: 'slideWall', wallIndex: i, delta: -1 };
-    if (isActionLegal(level, state, a2)) actions.push(a2);
+    const slot = state.wallSlots[i];
+    if (slot < 0) continue;
+    for (let targetSlot = 0; targetSlot < level.walls[i].slots.length; targetSlot++) {
+      const delta = targetSlot - slot;
+      if (delta === 0) continue;
+      const action: PlayerAction = { type: 'slideWall', wallIndex: i, delta };
+      if (isActionLegal(level, state, action)) actions.push(action);
+    }
+    for (const delta of [-1, 1]) {
+      const action: PlayerAction = { type: 'slideWall', wallIndex: i, delta };
+      if (isActionLegal(level, state, action) && canWallEjectOnDelta(level.walls[i], slot, delta)) {
+        actions.push(action);
+      }
+    }
   }
   for (let i = 0; i < level.turnstiles.length; i++) {
     const a: PlayerAction = { type: 'rotateTurnstile', index: i };
@@ -1085,6 +1118,8 @@ function executeDominoLinks(
         events.push({ kind: 'turnstileRotate', index: link.index, from: prevDir, to });
         void t;
       }
+    } else if (link.type === 'togglePortal' && level.portals[link.index]) {
+      state.portalActive[link.index] = !state.portalActive[link.index];
     }
   }
 }
@@ -1114,34 +1149,39 @@ export function applyPlayerAction(
     case 'slideWall': {
       const w = level.walls[action.wallIndex];
       const curSlot = state.wallSlots[action.wallIndex];
-      const from = w.slots[curSlot];
-      if (canWallEjectOnDelta(w, curSlot, action.delta)) {
-        state.wallSlots[action.wallIndex] = -1;
-        events.push({
-          kind: 'wallEject',
-          wallIndex: action.wallIndex,
-          from,
-          dir: getWallEjectDir(w),
-        });
-      } else {
-        const nextSlot = curSlot + action.delta;
+      const direction = Math.sign(action.delta) as 1 | -1;
+      const stepCount = Math.abs(action.delta);
+      const originalCells = getWallCells(w, curSlot);
+
+      for (let step = 0; step < stepCount; step++) {
+        const slot = state.wallSlots[action.wallIndex];
+        const from = w.slots[slot];
+        if (canWallEjectOnDelta(w, slot, direction)) {
+          state.wallSlots[action.wallIndex] = -1;
+          events.push({
+            kind: 'wallEject',
+            wallIndex: action.wallIndex,
+            from,
+            dir: getWallEjectDir(w),
+          });
+          break;
+        }
+
+        const nextSlot = slot + direction;
         const to = w.slots[nextSlot];
         const pushDx = Math.sign(to.x - from.x);
         const pushDz = Math.sign(to.z - from.z);
         const nextCells = getWallCells(w, nextSlot);
+        state.wallSlots[action.wallIndex] = nextSlot;
         let pushedInfo: { gargoyleIdx: number; from: GridPos; to: GridPos } | undefined;
 
-        // Check if moving wall shoves any active gargoyle back into an open tile
         const count = getGargoyleCount(state);
-        state.wallSlots[action.wallIndex] = nextSlot;
         for (let gi = 0; gi < count; gi++) {
           if (!isGargoyleActive(state, gi)) continue;
           const gp = getGargoylePos(state, gi);
           if (!nextCells.some((c) => samePos(c, gp))) continue;
 
-          const behindX = gp.x + pushDx;
-          const behindZ = gp.z + pushDz;
-          const gTo = { x: behindX, z: behindZ };
+          const gTo = { x: gp.x + pushDx, z: gp.z + pushDz };
           setGargoylePos(state, gi, gTo);
           setGargoyleStun(state, gi, 1);
           pushedInfo = { gargoyleIdx: gi, from: { ...gp }, to: gTo };
@@ -1168,15 +1208,14 @@ export function applyPlayerAction(
           to,
           pushedGargoyle: pushedInfo,
         });
-
-        // Track pressure plates newly depressed by this wall move for domino chain triggers!
-        const prevCells = getWallCells(w, curSlot);
-        level.plates.forEach((p, pi) => {
-          const wasOn = prevCells.some((c) => samePos(c, p.pos));
-          const nowOn = nextCells.some((c) => samePos(c, p.pos));
-          if (!wasOn && nowOn) steppedPlateIndices.push(pi);
-        });
       }
+
+      const finalCells = getWallCells(w, state.wallSlots[action.wallIndex]);
+      level.plates.forEach((p, pi) => {
+        const wasOn = originalCells.some((c) => samePos(c, p.pos));
+        const nowOn = finalCells.some((c) => samePos(c, p.pos));
+        if (!wasOn && nowOn) steppedPlateIndices.push(pi);
+      });
       break;
     }
     case 'rotateTurnstile': {
@@ -1426,6 +1465,7 @@ export function encodeStateKey(state: DynamicState, level?: LevelDef): string {
     state.turnstileDirs.join(','),
     state.leverToggles[0] ? 1 : 0,
     state.leverToggles[1] ? 1 : 0,
+    state.portalActive.map((active) => (active ? 1 : 0)).join(''),
     state.windCooldowns.join(','),
     state.chimeCooldowns.join(','),
     state.deflectorOrients?.join(',') ?? '',

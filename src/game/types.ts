@@ -39,7 +39,7 @@ export interface GateDef {
 }
 
 export interface DominoLink {
-  type: 'fireVent' | 'ringChime' | 'rotateTurnstile';
+  type: 'fireVent' | 'ringChime' | 'rotateTurnstile' | 'togglePortal';
   index: number;
 }
 
@@ -82,6 +82,7 @@ export interface PortalPairDef {
   id: string;
   a: GridPos;
   b: GridPos;
+  color?: GateChannel;
 }
 
 export interface SpringDef {
@@ -151,6 +152,7 @@ export interface DynamicState {
   turnstileDirs: Dir[];
   leverToggles: [boolean, boolean];
   channelClosedOverride: [boolean, boolean];
+  portalActive: boolean[];
   crackedBroken: boolean[]; // flattened size*size
   moves: number;
   status: 'playing' | 'won' | 'lost';
@@ -163,7 +165,7 @@ export interface DynamicState {
 }
 
 export type PlayerAction =
-  | { type: 'slideWall'; wallIndex: number; delta: 1 | -1 }
+  | { type: 'slideWall'; wallIndex: number; delta: number }
   | { type: 'rotateTurnstile'; index: number }
   | { type: 'toggleLever'; index: number }
   | { type: 'fireVent'; index: number }

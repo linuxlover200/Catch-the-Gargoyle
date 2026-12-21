@@ -459,7 +459,7 @@ export class CatchTheGargoyleScene {
     // Event bindings
     const dom = this.renderer.domElement;
     dom.style.touchAction = 'none';
-    dom.addEventListener('pointerdown', this.handlePointerDown);
+    dom.addEventListener('pointerdown', this.handlePointerDown, true);
     dom.addEventListener('pointermove', this.handlePointerMove);
     dom.addEventListener('pointerup', this.handlePointerUp);
     dom.addEventListener('pointercancel', this.handlePointerCancel);
@@ -1166,11 +1166,13 @@ export class CatchTheGargoyleScene {
     });
 
     // 10. Portal Arch Pairs
-    level.portals.forEach((p) => {
+    level.portals.forEach((p, pairIndex) => {
+      const color = p.color ?? (pairIndex % 2 as GateChannel);
       for (const end of [p.a, p.b]) {
-        const built = buildPortalArch(this.mats);
+        const built = buildPortalArch(this.mats, this.mats.channelMat[color]);
         const wp = this.gridToWorld(S, end, 0);
         built.group.position.set(wp.x, 0, wp.z);
+        built.ring.visible = state.portalActive[pairIndex] ?? true;
         this.boardRoot.add(built.group);
         this.portalRings.push(built.ring);
       }
@@ -2005,24 +2007,28 @@ export class CatchTheGargoyleScene {
       const wi = hit.target.dragWallIndex;
       const slot = activeState.wallSlots[wi];
       if (slot >= 0) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         const startWorld = this.wallSlotToWorld(this.level.size, this.level.walls[wi], slot, 0);
+        this.dragPlane.constant = -hit.point.y;
         this.raycaster.setFromCamera(this.pointerNDC, this.camera);
-        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)) {
-          this.activeWallDrag = {
-            wallIndex: wi,
-            startSlot: slot,
-            startWorld,
-            startHit: this.dragHitPt.clone(),
-            previewOffset: 0,
-            moved: false,
-          };
-          this.controls.enabled = false;
-          this.renderer.domElement.style.cursor = 'grabbing';
-          try {
-            this.renderer.domElement.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore synthetic pointer events
-          }
+        const startHit = this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)
+          ? this.dragHitPt.clone()
+          : hit.point.clone();
+        this.activeWallDrag = {
+          wallIndex: wi,
+          startSlot: slot,
+          startWorld,
+          startHit,
+          previewOffset: 0,
+          moved: false,
+        };
+        this.controls.enabled = false;
+        this.renderer.domElement.style.cursor = 'grabbing';
+        try {
+          this.renderer.domElement.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer events.
         }
       }
     }
@@ -2037,22 +2043,38 @@ export class CatchTheGargoyleScene {
       if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPt)) {
         const wi = this.activeWallDrag.wallIndex;
         const w = this.level.walls[wi];
+        const startSlot = this.activeWallDrag.startSlot;
         const rawDelta =
           w.axis === 'x'
             ? this.dragHitPt.x - this.activeWallDrag.startHit.x
             : this.dragHitPt.z - this.activeWallDrag.startHit.z;
-        const canPos = isActionLegal(this.level, activeState, {
-          type: 'slideWall',
-          wallIndex: wi,
-          delta: 1,
-        });
-        const canNeg = isActionLegal(this.level, activeState, {
-          type: 'slideWall',
-          wallIndex: wi,
-          delta: -1,
-        });
-        const clamped = Math.max(canNeg ? -0.95 : -0.1, Math.min(canPos ? 0.95 : 0.1, rawDelta));
-        this.activeWallDrag.previewOffset = clamped;
+        const findTravelLimit = (direction: 1 | -1): number => {
+          const trackLimit =
+            direction > 0 ? w.slots.length - 1 - startSlot : startSlot;
+          let legalDistance = 0;
+          for (let distance = 1; distance <= trackLimit; distance++) {
+            if (
+              !isActionLegal(this.level!, activeState, {
+                type: 'slideWall',
+                wallIndex: wi,
+                delta: direction * distance,
+              })
+            ) {
+              break;
+            }
+            legalDistance = distance;
+          }
+          if (legalDistance === 0 && canWallEjectOnDelta(w, startSlot, direction)) {
+            return 0.95;
+          }
+          return legalDistance;
+        };
+        const positiveLimit = findTravelLimit(1);
+        const negativeLimit = findTravelLimit(-1);
+        this.activeWallDrag.previewOffset = Math.max(
+          -negativeLimit,
+          Math.min(positiveLimit, rawDelta)
+        );
         if (Math.abs(rawDelta) > 0.08) {
           this.activeWallDrag.moved = true;
         }
@@ -2091,7 +2113,10 @@ export class CatchTheGargoyleScene {
         // ignore if not captured
       }
       if (drag.moved && Math.abs(drag.previewOffset) >= 0.26) {
-        const delta: 1 | -1 = drag.previewOffset > 0 ? 1 : -1;
+        const direction = drag.previewOffset > 0 ? 1 : -1;
+        let delta = direction * Math.max(1, Math.round(Math.abs(drag.previewOffset)));
+        const w = this.level?.walls[drag.wallIndex];
+        if (w && canWallEjectOnDelta(w, drag.startSlot, direction)) delta = direction;
         this.callbacks.onAction({ type: 'slideWall', wallIndex: drag.wallIndex, delta });
         return;
       }
@@ -2242,6 +2267,9 @@ export class CatchTheGargoyleScene {
     if (this.level && this.state) {
       const S = this.level.size;
       const mechState = this.previewAfter ?? this.state;
+      this.portalRings.forEach((ring, index) => {
+        ring.visible = mechState.portalActive[Math.floor(index / 2)] ?? true;
+      });
 
       // Keep cracked slab visibility synced with previewed move
       for (let z = 0; z < S; z++) {
@@ -2984,7 +3012,7 @@ export class CatchTheGargoyleScene {
     window.clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
     const dom = this.renderer.domElement;
-    dom.removeEventListener('pointerdown', this.handlePointerDown);
+    dom.removeEventListener('pointerdown', this.handlePointerDown, true);
     dom.removeEventListener('pointermove', this.handlePointerMove);
     dom.removeEventListener('pointerup', this.handlePointerUp);
     dom.removeEventListener('pointercancel', this.handlePointerCancel);

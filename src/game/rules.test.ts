@@ -7,6 +7,7 @@ import {
   createInitialState,
   getWallCells,
   isGateClosed,
+  predictGargoyleNextDir,
   reflectWindDir,
 } from './rules';
 import {
@@ -103,6 +104,53 @@ test('portal teleports gargoyle directly into trap when aligned', () => {
   const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
   assert.ok(s1);
   assert.equal(s1.status, 'won');
+});
+
+test('one lever can toggle multiple color-coded portal pairs', () => {
+  const level = makeEmptyLevel(6);
+  level.levers.push({
+    id: 'l0',
+    pos: { x: 0, z: 5 },
+    channel: 0,
+    triggers: [
+      { type: 'togglePortal', index: 0 },
+      { type: 'togglePortal', index: 1 },
+    ],
+  });
+  level.portals.push(
+    { id: 'p0', a: { x: 1, z: 4 }, b: { x: 4, z: 4 }, color: 0 },
+    { id: 'p1', a: { x: 1, z: 3 }, b: { x: 4, z: 3 }, color: 1 }
+  );
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
+  assert.ok(s1);
+  assert.deepEqual(s1.portalActive, [false, false]);
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'dominoTrigger'));
+});
+
+test('gargoyle direction prediction follows the actual turn when a linked portal is disabled', () => {
+  const level = makeEmptyLevel(5);
+  level.trap = { x: 4, z: 2 };
+  level.gargoyleStart = { x: 2, z: 2 };
+  level.levers.push({
+    id: 'l0',
+    pos: { x: 0, z: 4 },
+    channel: 0,
+    triggers: [{ type: 'togglePortal', index: 0 }],
+  });
+  level.portals.push({ id: 'p0', a: { x: 3, z: 2 }, b: { x: 0, z: 0 } });
+
+  const s0 = createInitialState(level);
+  assert.equal(predictGargoyleNextDir(level, s0), 1);
+  const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.portalActive[0], false);
+  const predicted = predictGargoyleNextDir(level, s1);
+  const s2 = applyPlayerAction(level, s1, { type: 'wait' });
+  assert.ok(s2);
+  const actualMove = s2.lastEvent.find((ev) => ev.kind === 'gargoyleMove');
+  assert.ok(actualMove && actualMove.kind === 'gargoyleMove');
+  assert.equal(actualMove.facing, predicted);
 });
 
 test('chime bell lures gargoyle toward the bell instead of fleeing trap', () => {
@@ -216,6 +264,26 @@ test('wide 2-tile sliding wall occupies both perpendicular cells and blocks move
     { x: 1, z: 2 },
     { x: 2, z: 2 },
   ]);
+});
+
+test('sliding wall can move multiple slots along its track in one turn', () => {
+  const level = makeEmptyLevel(5);
+  level.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [
+      { x: 0, z: 3 },
+      { x: 1, z: 3 },
+      { x: 2, z: 3 },
+      { x: 3, z: 3 },
+    ],
+    initialSlot: 0,
+  });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'slideWall', wallIndex: 0, delta: 3 });
+  assert.ok(s1);
+  assert.equal(s1.wallSlots[0], 3);
+  assert.equal(s1.moves, 1);
 });
 
 test('ejectable wall can be pushed off the board rim, emitting wallEject and clearing tiles', () => {

@@ -6,6 +6,7 @@ import {
   type ChimeDef,
   type DeflectorDef,
   type Dir,
+  type DominoLink,
   type GargoyleArchetype,
   type GateChannel,
   type GateDef,
@@ -301,7 +302,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
   level.vents = vents.map((e) => e.v);
   level.deflectors = deflectors.length > 0 ? deflectors : undefined;
 
-  const remapLinks = (links: { type: 'fireVent' | 'ringChime' | 'rotateTurnstile'; index: number }[] | undefined) => {
+  const remapLinks = (links: DominoLink[] | undefined) => {
     if (!links) return undefined;
     const mapped = links.flatMap((link) => {
       if (link.type === 'fireVent') {
@@ -311,6 +312,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
       }
       if (link.type === 'ringChime' && !level.chimes[link.index]) return [];
       if (link.type === 'rotateTurnstile' && !level.turnstiles[link.index]) return [];
+      if (link.type === 'togglePortal' && !level.portals[link.index]) return [];
       return [link];
     });
     return mapped.length > 0 ? mapped : undefined;
@@ -340,9 +342,20 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
 
   // 4. Prune portals that are blocked on either end
   if (level.portals.length > 0) {
-    level.portals = level.portals.filter(
-      (p) => hasOpenStaticNeighbor(level, p.a) && hasOpenStaticNeighbor(level, p.b)
-    );
+    const portalIndexMap = new Map<number, number>();
+    level.portals = level.portals.flatMap((p, index) => {
+      if (!hasOpenStaticNeighbor(level, p.a) || !hasOpenStaticNeighbor(level, p.b)) return [];
+      portalIndexMap.set(index, portalIndexMap.size);
+      return [p];
+    });
+    const remapPortalLinks = (links: DominoLink[] | undefined) =>
+      links?.flatMap((link) => {
+        if (link.type !== 'togglePortal') return [link];
+        const index = portalIndexMap.get(link.index);
+        return index === undefined ? [] : [{ ...link, index }];
+      });
+    for (const l of level.levers) l.triggers = remapPortalLinks(l.triggers);
+    for (const p of level.plates) p.triggers = remapPortalLinks(p.triggers);
   }
 
   // 5. Prune unreachable plates and dead levers/plates/gates
@@ -1190,7 +1203,7 @@ function buildRandomCandidate(
     const pa = takeFree((p) => manhattan(p, trap) <= 2);
     const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 3);
     if (pa && pb) {
-      portals.push({ id: 'p0', a: pa, b: pb });
+      portals.push({ id: 'p0', a: pa, b: pb, color: 0 });
     }
   }
 
@@ -1211,6 +1224,11 @@ function buildRandomCandidate(
 
   // 14. Chained Domino links on plates/levers
   const wantDomino = custom ? custom.includeDominoes : levelNumber >= 6 && rng() < 0.7;
+  if (wantDomino && levers.length > 0 && portals.length > 0) {
+    const pa = takeFree((p) => manhattan(p, trap) >= 2);
+    const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 2);
+    if (pa && pb) portals.push({ id: `p${portals.length}`, a: pa, b: pb, color: 1 });
+  }
   if (wantDomino) {
     if (vents.length > 0 && plates.length > 0) {
       plates[0].triggers = [{ type: 'fireVent', index: 0 }];
@@ -1220,6 +1238,12 @@ function buildRandomCandidate(
       levers[0].triggers = [{ type: 'fireVent', index: 0 }];
     } else if (turnstiles.length > 0 && levers.length > 0) {
       levers[0].triggers = [{ type: 'rotateTurnstile', index: 0 }];
+    }
+    if (levers.length > 0 && portals.length > 0) {
+      levers[0].triggers = [
+        ...(levers[0].triggers ?? []),
+        ...portals.map((_, index) => ({ type: 'togglePortal' as const, index })),
+      ];
     }
   }
 
