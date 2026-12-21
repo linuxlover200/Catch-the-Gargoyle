@@ -1,7 +1,8 @@
-import { X } from 'lucide-react';
+import { LoaderCircle, X } from 'lucide-react';
 import { useState } from 'react';
 import {
   DEFAULT_CUSTOM_OPTIONS,
+  type CustomLevelGenerationProgress,
   type CustomLevelOptions,
 } from '../game/generator';
 import { GARGOYLE_META, type GargoyleArchetype } from '../game/types';
@@ -9,6 +10,9 @@ import { GARGOYLE_META, type GargoyleArchetype } from '../game/types';
 interface CustomLevelModalProps {
   initialOptions?: CustomLevelOptions;
   onGenerate: (options: CustomLevelOptions) => void;
+  generationProgress: CustomLevelGenerationProgress | null;
+  generationError: string | null;
+  onCancelGeneration: () => void;
   onClose: () => void;
 }
 
@@ -66,6 +70,9 @@ const MECHANISMS: Array<{ key: MechKey; label: string }> = [
 export function CustomLevelModal({
   initialOptions,
   onGenerate,
+  generationProgress,
+  generationError,
+  onCancelGeneration,
   onClose,
 }: CustomLevelModalProps) {
   const [opts, setOpts] = useState<CustomLevelOptions>(
@@ -91,24 +98,81 @@ export function CustomLevelModal({
               id="custom-level-title"
               className="font-display text-xl font-bold tracking-[0.08em] text-[#efe8d8]"
             >
-              Custom Level
+              {generationProgress ? 'Crafting Your Courtyard' : 'Custom Level'}
             </h2>
             <p className="text-[11px] text-[#a7a093]">
-              Choose courtyard layout &amp; mechanisms
+              {generationProgress
+                ? 'Testing layouts and tuning a solvable challenge'
+                : 'Choose courtyard layout & mechanisms'}
             </p>
           </div>
           <button
             type="button"
             aria-label="Close custom level settings"
             onClick={onClose}
-            className="stone-button flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-[#d9d2c4]"
+            disabled={Boolean(generationProgress)}
+            className="stone-button flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-[#d9d2c4] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Scrollable parameters */}
+        {generationProgress ? (
+          <div
+            className="flex flex-1 flex-col items-center justify-center px-7 py-12 text-center"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-full border border-[#e6be72]/35 bg-[#e6be72]/10 text-[#f0c06c]">
+              <LoaderCircle className="h-9 w-9 animate-spin" />
+            </div>
+            <h3 className="font-display text-lg font-bold tracking-wide text-[#efe8d8]">
+              Finding a great layout
+            </h3>
+            <p className="mt-2 max-w-sm text-sm leading-relaxed text-[#b8b1a4]">
+              {generationProgress.phase === 'searching'
+                ? 'Trying varied courtyards and checking that each one can be solved.'
+                : generationProgress.phase === 'simplifying'
+                  ? 'Testing simpler obstacle patterns to keep the puzzle fair.'
+                  : 'Finishing a verified fallback layout.'}
+            </p>
+            <div className="mt-7 w-full max-w-sm">
+              <div className="mb-2 flex justify-between text-xs font-semibold text-[#d7cdb9]">
+                <span>Layouts tested</span>
+                <span>
+                  {generationProgress.tried} / {generationProgress.total}
+                </span>
+              </div>
+              <div
+                className="h-2 overflow-hidden rounded-full bg-[#2a2d32]"
+                role="progressbar"
+                aria-label="Layouts tested"
+                aria-valuemin={0}
+                aria-valuemax={generationProgress.total}
+                aria-valuenow={generationProgress.tried}
+              >
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#c38b3c] to-[#f0c06c] transition-[width] duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      (generationProgress.tried / generationProgress.total) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-left">
+          {generationError && (
+            <p
+              className="rounded-md border border-[#d77868]/35 bg-[#642e2a]/25 px-3 py-2 text-sm text-[#ffc0b2]"
+              role="alert"
+            >
+              {generationError}
+            </p>
+          )}
           {/* Board size */}
           <div>
             <label className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#a7a093]">
@@ -288,23 +352,36 @@ export function CustomLevelModal({
             </div>
           </div>
         </div>
+        )}
 
         {/* Footer actions */}
         <div className="flex items-center gap-2 border-t border-[#c4baa8]/15 px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="stone-button cursor-pointer rounded-md px-4 py-2.5 text-xs font-medium text-[#d4cdc0]"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => onGenerate(opts)}
-            className="stone-cta flex-1 cursor-pointer rounded-md px-5 py-2.5 font-display text-sm font-bold tracking-[0.1em] uppercase"
-          >
-            Generate Level
-          </button>
+          {generationProgress ? (
+            <button
+              type="button"
+              onClick={onCancelGeneration}
+              className="stone-button flex-1 cursor-pointer rounded-md px-4 py-2.5 text-xs font-medium text-[#d4cdc0]"
+            >
+              Cancel Generation
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="stone-button cursor-pointer rounded-md px-4 py-2.5 text-xs font-medium text-[#d4cdc0]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => onGenerate(opts)}
+                className="stone-cta flex-1 cursor-pointer rounded-md px-5 py-2.5 font-display text-sm font-bold tracking-[0.1em] uppercase"
+              >
+                Generate Level
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

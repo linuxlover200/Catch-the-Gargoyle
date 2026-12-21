@@ -216,7 +216,6 @@ export function createInitialState(level: LevelDef): DynamicState {
     turnstileDirs: level.turnstiles.map((t) => t.initialDir),
     leverToggles: [false, false],
     channelClosedOverride: [false, false],
-    portalActive: level.portals.map((portal) => portal.initiallyActive ?? true),
     crackedBroken: new Array(level.size * level.size).fill(false),
     moves: 0,
     status: 'playing',
@@ -259,7 +258,6 @@ export function cloneState(s: DynamicState): DynamicState {
     turnstileDirs: s.turnstileDirs.slice(),
     leverToggles: [s.leverToggles[0], s.leverToggles[1]],
     channelClosedOverride: [s.channelClosedOverride[0], s.channelClosedOverride[1]],
-    portalActive: s.portalActive.slice(),
     crackedBroken: s.crackedBroken.slice(),
     moves: s.moves,
     status: s.status,
@@ -430,22 +428,47 @@ export function isCellSolidForWall(
 
 export function findPortalExit(level: LevelDef, state: DynamicState, pos: GridPos): GridPos | null {
   for (let i = 0; i < level.portals.length; i++) {
-    if (!state.portalActive[i]) continue;
     const p = level.portals[i];
     if (samePos(pos, p.a)) {
-      if (!isCellSolidForGargoyle(level, state, p.b.x, p.b.z)) {
+      if (
+        isPortalEndActive(level, state, i, 'a') &&
+        isPortalEndActive(level, state, i, 'b') &&
+        !isCellSolidForGargoyle(level, state, p.b.x, p.b.z)
+      ) {
         return { ...p.b };
       }
       return null;
     }
     if (samePos(pos, p.b)) {
-      if (!isCellSolidForGargoyle(level, state, p.a.x, p.a.z)) {
+      if (
+        isPortalEndActive(level, state, i, 'b') &&
+        isPortalEndActive(level, state, i, 'a') &&
+        !isCellSolidForGargoyle(level, state, p.a.x, p.a.z)
+      ) {
         return { ...p.a };
       }
       return null;
     }
+
   }
   return null;
+}
+
+export function isPortalEndActive(
+  level: LevelDef,
+  state: DynamicState,
+  portalIndex: number,
+  end: 'a' | 'b'
+): boolean {
+  const controllers = [...level.levers, ...level.plates]
+    .filter((source) =>
+      source.triggers?.some(
+        (link) => link.type === 'togglePortal' && link.index === portalIndex && link.end === end
+      )
+    )
+    .map((source) => source.channel);
+
+  return controllers.length === 0 || controllers.every((channel) => state.channelClosedOverride[channel]);
 }
 
 function advanceAlongDirection(
@@ -1118,8 +1141,6 @@ function executeLinkedMechanisms(
         events.push({ kind: 'turnstileRotate', index: link.index, from: prevDir, to });
         void t;
       }
-    } else if (link.type === 'togglePortal' && level.portals[link.index]) {
-      state.portalActive[link.index] = !state.portalActive[link.index];
     }
   }
 }
@@ -1251,7 +1272,7 @@ export function applyPlayerAction(
       const l = level.levers[action.index];
       state.leverToggles[l.channel] = !state.leverToggles[l.channel];
       events.push({ kind: 'leverToggle', index: action.index, channel: l.channel });
-      // Domino triggers chained to this lever fire immediately!
+      // Linked mechanisms fire immediately when their source is toggled.
       executeLinkedMechanisms(level, state, l.pos, l.triggers, events);
       break;
     }
@@ -1465,7 +1486,6 @@ export function encodeStateKey(state: DynamicState, level?: LevelDef): string {
     state.turnstileDirs.join(','),
     state.leverToggles[0] ? 1 : 0,
     state.leverToggles[1] ? 1 : 0,
-    state.portalActive.map((active) => (active ? 1 : 0)).join(''),
     state.windCooldowns.join(','),
     state.chimeCooldowns.join(','),
     state.deflectorOrients?.join(',') ?? '',

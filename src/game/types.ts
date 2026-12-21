@@ -38,10 +38,9 @@ export interface GateDef {
   initiallyClosed: boolean;
 }
 
-export interface MechanismLink {
-  type: 'fireVent' | 'ringChime' | 'rotateTurnstile' | 'togglePortal';
-  index: number;
-}
+export type MechanismLink =
+  | { type: 'fireVent' | 'ringChime' | 'rotateTurnstile'; index: number }
+  | { type: 'togglePortal'; index: number; end: 'a' | 'b' };
 
 export interface TrapDoorDef {
   id: string;
@@ -83,7 +82,6 @@ export interface PortalPairDef {
   a: GridPos;
   b: GridPos;
   color?: GateChannel;
-  initiallyActive?: boolean;
 }
 
 export interface SpringDef {
@@ -153,7 +151,6 @@ export interface DynamicState {
   turnstileDirs: Dir[];
   leverToggles: [boolean, boolean];
   channelClosedOverride: [boolean, boolean];
-  portalActive: boolean[];
   crackedBroken: boolean[]; // flattened size*size
   moves: number;
   status: 'playing' | 'won' | 'lost';

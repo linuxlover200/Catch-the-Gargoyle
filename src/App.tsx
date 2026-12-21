@@ -13,8 +13,9 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { TutorialCard } from './components/TutorialCard';
 import {
   DEFAULT_CUSTOM_OPTIONS,
-  generateCustomLevel,
+  generateCustomLevelAsync,
   generateLevel,
+  type CustomLevelGenerationProgress,
   type CustomLevelOptions,
 } from './game/generator';
 import {
@@ -44,6 +45,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<CatchTheGargoyleScene | null>(null);
   const outcomeTimerRef = useRef<number | null>(null);
+  const customGenerationControllerRef = useRef<AbortController | null>(null);
 
   const clearOutcomeTimer = useCallback(() => {
     if (outcomeTimerRef.current !== null) {
@@ -72,6 +74,9 @@ export default function App() {
   const [customOpen, setCustomOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [customOptions, setCustomOptions] = useState<CustomLevelOptions>(DEFAULT_CUSTOM_OPTIONS);
+  const [customGenerationProgress, setCustomGenerationProgress] =
+    useState<CustomLevelGenerationProgress | null>(null);
+  const [customGenerationError, setCustomGenerationError] = useState<string | null>(null);
   const [isCustomActive, setIsCustomActive] = useState(false);
   const [introActive, setIntroActive] = useState(false);
   const [introStepIndex, setIntroStepIndex] = useState(0);
@@ -358,24 +363,52 @@ export default function App() {
     }
   }, [clearOutcomeTimer, triggerTutorialsForLevel]);
 
-  const loadCustomLevel = useCallback((opts: CustomLevelOptions, newSalt = 0) => {
-    clearOutcomeTimer();
-    const levelNum = levelRef.current.levelNumber;
-    const generated = generateCustomLevel(opts, levelNum, newSalt);
-    const fresh = createInitialState(generated);
-    setPreviewChain([]);
-    setCustomOptions(opts);
-    setIsCustomActive(true);
-    setCustomOpen(false);
-    setSalt(newSalt);
-    setLevel(generated);
-    setGameState(fresh);
-    setHoverHint(null);
-    sceneRef.current?.loadLevel(generated, fresh);
-    sceneRef.current?.setTitleMode(false);
-    setPhase('playing');
-    triggerTutorialsForLevel(generated);
+  const loadCustomLevel = useCallback(async (opts: CustomLevelOptions, newSalt = 0) => {
+    customGenerationControllerRef.current?.abort();
+    const controller = new AbortController();
+    customGenerationControllerRef.current = controller;
+    setCustomGenerationError(null);
+    setCustomGenerationProgress({ tried: 0, total: 66, phase: 'searching' });
+    try {
+      const generated = await generateCustomLevelAsync(
+        opts,
+        levelRef.current.levelNumber,
+        newSalt,
+        setCustomGenerationProgress,
+        controller.signal
+      );
+      if (!generated || controller.signal.aborted) return;
+      clearOutcomeTimer();
+      const fresh = createInitialState(generated);
+      setPreviewChain([]);
+      setCustomOptions(opts);
+      setIsCustomActive(true);
+      setCustomOpen(false);
+      setSalt(newSalt);
+      setLevel(generated);
+      setGameState(fresh);
+      setHoverHint(null);
+      sceneRef.current?.loadLevel(generated, fresh);
+      sceneRef.current?.setTitleMode(false);
+      setPhase('playing');
+      triggerTutorialsForLevel(generated);
+    } catch (error) {
+      console.error('Custom level generation failed:', error);
+      setCustomGenerationError('Could not generate a level. Please try again.');
+    } finally {
+      if (customGenerationControllerRef.current === controller) {
+        customGenerationControllerRef.current = null;
+        setCustomGenerationProgress(null);
+      }
+    }
   }, [clearOutcomeTimer, triggerTutorialsForLevel]);
+
+  const cancelCustomGeneration = useCallback(() => {
+    customGenerationControllerRef.current?.abort();
+    customGenerationControllerRef.current = null;
+    setCustomGenerationProgress(null);
+    setCustomOpen(false);
+  }, []);
 
   const handleRestart = useCallback(() => {
     clearOutcomeTimer();
@@ -715,8 +748,11 @@ export default function App() {
       {customOpen && (
         <CustomLevelModal
           initialOptions={customOptions}
-          onGenerate={(opts) => loadCustomLevel(opts, salt + 1)}
-          onClose={() => setCustomOpen(false)}
+          generationError={customGenerationError}
+          generationProgress={customGenerationProgress}
+          onGenerate={(opts) => void loadCustomLevel(opts, salt + 1)}
+          onCancelGeneration={cancelCustomGeneration}
+          onClose={cancelCustomGeneration}
         />
       )}
 

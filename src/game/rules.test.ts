@@ -5,6 +5,7 @@ import {
   calculateLevelScore,
   calculateStars,
   createInitialState,
+  findPortalExit,
   getWallCells,
   isActionLegal,
   isGateClosed,
@@ -14,6 +15,7 @@ import {
 } from './rules';
 import {
   DEFAULT_CUSTOM_OPTIONS,
+  generateCustomLevelAsync,
   generateCustomLevel,
   generateLevel,
   getArchetypeForLevel,
@@ -108,30 +110,43 @@ test('portal teleports gargoyle directly into trap when aligned', () => {
   assert.equal(s1.status, 'won');
 });
 
-test('one lever can toggle multiple color-coded portal pairs', () => {
+test('portal pairs require both independently controlled ends to be active', () => {
   const level = makeEmptyLevel(6);
   level.levers.push({
     id: 'l0',
     pos: { x: 0, z: 5 },
     channel: 0,
     triggers: [
-      { type: 'togglePortal', index: 0 },
-      { type: 'togglePortal', index: 1 },
+      { type: 'togglePortal', index: 0, end: 'a' },
+      { type: 'togglePortal', index: 1, end: 'a' },
+    ],
+  });
+  level.levers.push({
+    id: 'l1',
+    pos: { x: 5, z: 5 },
+    channel: 1,
+    triggers: [
+      { type: 'togglePortal', index: 0, end: 'b' },
+      { type: 'togglePortal', index: 1, end: 'b' },
     ],
   });
   level.portals.push(
-    { id: 'p0', a: { x: 1, z: 4 }, b: { x: 4, z: 4 }, color: 0, initiallyActive: false },
-    { id: 'p1', a: { x: 1, z: 3 }, b: { x: 4, z: 3 }, color: 1, initiallyActive: false }
+    { id: 'p0', a: { x: 1, z: 4 }, b: { x: 4, z: 4 }, color: 0 },
+    { id: 'p1', a: { x: 1, z: 3 }, b: { x: 4, z: 3 }, color: 1 }
   );
   const s0 = createInitialState(level);
-  assert.deepEqual(s0.portalActive, [false, false]);
+  assert.equal(findPortalExit(level, s0, level.portals[0].a), null);
   const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
   assert.ok(s1);
-  assert.deepEqual(s1.portalActive, [true, true]);
+  assert.equal(findPortalExit(level, s1, level.portals[0].a), null);
+  const s2 = applyPlayerAction(level, s1, { type: 'toggleLever', index: 1 });
+  assert.ok(s2);
+  assert.deepEqual(findPortalExit(level, s2, level.portals[0].a), level.portals[0].b);
+  assert.deepEqual(findPortalExit(level, s2, level.portals[1].a), level.portals[1].b);
   assert.ok(s1.lastEvent.some((ev) => ev.kind === 'linkTrigger'));
 });
 
-test('gargoyle direction prediction follows the actual turn when a linked portal is disabled', () => {
+test('gargoyle direction prediction follows the actual turn after activating a linked portal end', () => {
   const level = makeEmptyLevel(5);
   level.trap = { x: 4, z: 2 };
   level.gargoyleStart = { x: 2, z: 2 };
@@ -139,15 +154,15 @@ test('gargoyle direction prediction follows the actual turn when a linked portal
     id: 'l0',
     pos: { x: 0, z: 4 },
     channel: 0,
-    triggers: [{ type: 'togglePortal', index: 0 }],
+    triggers: [{ type: 'togglePortal', index: 0, end: 'a' }],
   });
   level.portals.push({ id: 'p0', a: { x: 3, z: 2 }, b: { x: 0, z: 0 } });
 
   const s0 = createInitialState(level);
-  assert.equal(predictGargoyleNextDir(level, s0), 1);
+  assert.equal(findPortalExit(level, s0, level.portals[0].a), null);
   const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
   assert.ok(s1);
-  assert.equal(s1.portalActive[0], false);
+  assert.deepEqual(findPortalExit(level, s1, level.portals[0].a), level.portals[0].b);
   const predicted = predictGargoyleNextDir(level, s1);
   const s2 = applyPlayerAction(level, s1, { type: 'wait' });
   assert.ok(s2);
@@ -497,6 +512,23 @@ test('generateCustomLevel honors user parameters and returns a verified solvable
     s = next;
   }
   assert.equal(s.status, 'won');
+});
+
+test('async custom level generation reports tested layouts and can be cancelled', async () => {
+  const controller = new AbortController();
+  const progress: number[] = [];
+  const result = await generateCustomLevelAsync(
+    { ...DEFAULT_CUSTOM_OPTIONS, includePortals: true },
+    3,
+    2,
+    (update) => {
+      progress.push(update.tried);
+      controller.abort();
+    },
+    controller.signal
+  );
+  assert.equal(result, null);
+  assert.deepEqual(progress, [0]);
 });
 
 test('spring launcher vaults gargoyle directly over a bush/hedge into the trap', () => {

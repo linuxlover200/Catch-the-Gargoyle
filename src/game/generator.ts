@@ -15,6 +15,7 @@ import {
   type MechanismLink,
   type PlateDef,
   type PortalPairDef,
+  type PlayerAction,
   type SecondaryGargoyleDef,
   type SlidingWallDef,
   type SpringDef,
@@ -180,7 +181,7 @@ function hasOpenStaticNeighbor(level: LevelDef, pos: GridPos): boolean {
  * Iteratively removes mechanisms that are permanently impossible to trigger or useless
  * due to bushes/pillars/bounds (e.g., wind vents shooting straight into a bush on tile 1,
  * wind deflectors hidden behind a bush where no gust can ever reach them, blocked springs,
- * unreachable portals, or unlinked levers/plates/gates). Re-indexes domino links cleanly.
+ * unreachable portals, or unlinked levers/plates/gates). Re-indexes mechanism links cleanly.
  */
 export function pruneImpossibleMechanisms(level: LevelDef): void {
   const originalVentCount = level.vents.length;
@@ -287,7 +288,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
     }
   }
 
-  // Remap vent indices for domino links
+  // Remap vent indices in linked mechanisms
   const ventIndexMap = new Map<number, number>();
   vents.forEach((entry, newIdx) => ventIndexMap.set(entry.origIdx, newIdx));
 
@@ -341,7 +342,7 @@ export function pruneImpossibleMechanisms(level: LevelDef): void {
       return [p];
     });
     const remapPortalLinks = (links: MechanismLink[] | undefined) =>
-      links?.flatMap((link) => {
+      links?.flatMap<MechanismLink>((link) => {
         if (link.type !== 'togglePortal') return [link];
         const index = portalIndexMap.get(link.index);
         return index === undefined ? [] : [{ ...link, index }];
@@ -967,8 +968,8 @@ function buildRandomCandidate(
     ? custom.walls === 'few'
       ? 1
       : custom.walls === 'many'
-        ? Math.min(4, size >= 7 ? 4 : 3)
-        : 2
+        ? randInt(rng, 3, size >= 7 ? 4 : 3)
+        : randInt(rng, 1, 2)
     : levelNumber === 1
       ? 2
       : Math.min(3, 1 + Math.floor((levelNumber + 1) / 3));
@@ -1121,6 +1122,10 @@ function buildRandomCandidate(
     if (cPos) {
       chimes.push({ id: `c${chimes.length}`, pos: cPos });
     }
+    if (size >= 6 && rng() < 0.3) {
+      const extraPos = takeFree((p) => manhattan(p, trap) >= 2 && manhattan(p, trap) <= 4);
+      if (extraPos) chimes.push({ id: `c${chimes.length}`, pos: extraPos });
+    }
   }
 
   // 8. Retractable Gates + Levers + Pressure Plates
@@ -1192,7 +1197,7 @@ function buildRandomCandidate(
   // 12. Paired Portal Arches
   const wantPortals = custom ? custom.includePortals : levelNumber >= 7 && rng() < 0.7;
   if (wantPortals) {
-    const pairCount = rng() < 0.4 ? 2 : 1;
+    const pairCount = size >= 6 && rng() < 0.4 ? 2 : 1;
     for (let i = 0; i < pairCount; i++) {
       const pa = takeFree((p) => (i === 0 ? manhattan(p, trap) <= 2 : manhattan(p, trap) >= 2));
       const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 3);
@@ -1223,7 +1228,10 @@ function buildRandomCandidate(
       ...vents.map((_, index) => ({ type: 'fireVent' as const, index })),
       ...chimes.map((_, index) => ({ type: 'ringChime' as const, index })),
       ...turnstiles.map((_, index) => ({ type: 'rotateTurnstile' as const, index })),
-      ...portals.map((_, index) => ({ type: 'togglePortal' as const, index })),
+      ...portals.flatMap((_, index) => [
+        { type: 'togglePortal' as const, index, end: 'a' as const },
+        { type: 'togglePortal' as const, index, end: 'b' as const },
+      ]),
     ];
     if (sources.length > 0 && targets.length > 0) {
       const maxLinksPerSource = Math.min(3, targets.length);
@@ -1236,11 +1244,6 @@ function buildRandomCandidate(
       }
       if (!anyLinked) {
         pick(rng, sources).triggers = [pick(rng, targets)];
-      }
-      for (const source of sources) {
-        for (const link of source.triggers ?? []) {
-          if (link.type === 'togglePortal') portals[link.index].initiallyActive = false;
-        }
       }
     }
   }
@@ -1390,7 +1393,7 @@ export function generateLevel(levelNumber: number, salt = 0): LevelDef {
   const maxSearchDepth = safeLevel <= 3 ? 6 : safeLevel <= 7 ? 7 : 8;
   const buffer = safeLevel <= 2 ? 7 : safeLevel <= 5 ? 6 : safeLevel <= 9 ? 5 : 4;
 
-  // Keep Lv 1..5 curated so players experience every twist cleanly (classic, patrol/wide/eject, skitter/shove, domino/trapdoor, twin 2-layer trap!)
+  // Keep Lv 1..5 curated so players experience every twist cleanly (classic, patrol/wide/eject, skitter/shove, linked mechanisms/trapdoor, twin 2-layer trap!)
   const attempts = safeLevel <= 5 ? 0 : 28;
   let bestFallback: LevelDef | null = null;
   let bestFallbackPar = -1;
@@ -1502,65 +1505,137 @@ export function generateLevel(levelNumber: number, salt = 0): LevelDef {
  * Generates a verified solvable custom courtyard respecting player-selected
  * board size, gargoyle(s), hedge density, walls, and mechanism toggles.
  */
-export function generateCustomLevel(
+export interface CustomLevelGenerationProgress {
+  tried: number;
+  total: number;
+  phase: 'searching' | 'simplifying' | 'fallback';
+}
+
+const CUSTOM_LEVEL_PRIMARY_ATTEMPTS = 42;
+const CUSTOM_LEVEL_SIMPLIFIED_ATTEMPTS = 24;
+const CUSTOM_LEVEL_TOTAL_ATTEMPTS =
+  CUSTOM_LEVEL_PRIMARY_ATTEMPTS + CUSTOM_LEVEL_SIMPLIFIED_ATTEMPTS;
+
+function createCustomLevelSearch(
   options: CustomLevelOptions,
-  levelNumber = 1,
-  salt = 0
-): LevelDef {
+  levelNumber: number,
+  salt: number
+): {
+  progress: () => CustomLevelGenerationProgress;
+  step: () => LevelDef | null;
+} {
   const safeLevel = Math.max(1, Math.floor(levelNumber));
   const maxSearchDepth = options.boardSize >= 8 ? 8 : 7;
   const buffer = options.twinGargoyles ? 7 : 6;
   let bestFallback: LevelDef | null = null;
   let bestPar = -1;
+  let tried = 0;
+  let isDone = false;
 
-  for (let i = 0; i < 42; i++) {
-    const seed = hashLevelSeed(safeLevel + 77, salt * 131 + i + 1);
-    const cand = buildRandomCandidate(safeLevel, seed, options);
-    if (!cand) continue;
-    const result = solveLevel(cand, { maxDepth: maxSearchDepth, maxNodes: 5500 });
-    if (!result.solvable) continue;
-    if (result.par >= 2) {
-      cand.par = result.par;
-      cand.maxMoves = result.par + buffer;
-      cand.solution = result.solution;
-      cand.name = `Custom ${cand.name}`;
-      return cand;
-    }
-    if (result.par > bestPar && result.par >= 1) {
-      cand.par = result.par;
-      cand.maxMoves = result.par + buffer;
-      cand.solution = result.solution;
-      cand.name = `Custom ${cand.name}`;
-      bestFallback = cand;
-      bestPar = result.par;
-    }
-  }
+  const finalize = (level: LevelDef, par: number, solution: PlayerAction[]) => {
+    level.par = par;
+    level.maxMoves = par + buffer;
+    level.solution = solution;
+    level.name = `Custom ${level.name}`;
+    return level;
+  };
 
-  if (bestFallback) return bestFallback;
-
-  // Gentle fallback if extreme combo couldn't solve fast: relax secondary obstacles while keeping core picks
-  const relaxed: CustomLevelOptions = {
+  const simplified: CustomLevelOptions = {
     ...options,
     includeDecoy: false,
     includeCracked: false,
     hedges: options.hedges === 'many' ? 'normal' : options.hedges,
     walls: options.walls === 'many' ? 'normal' : options.walls,
   };
-  for (let i = 0; i < 24; i++) {
-    const seed = hashLevelSeed(safeLevel + 193, salt * 97 + i + 1);
-    const cand = buildRandomCandidate(safeLevel, seed, relaxed);
-    if (!cand) continue;
-    const result = solveLevel(cand, { maxDepth: 8, maxNodes: 6000 });
-    if (result.solvable && result.par >= 1) {
-      cand.par = result.par;
-      cand.maxMoves = result.par + buffer;
-      cand.solution = result.solution;
-      cand.name = `Custom ${cand.name}`;
-      return cand;
-    }
-  }
 
-  const fallback = generateLevel(safeLevel, salt + 1);
-  fallback.name = `Custom ${fallback.name}`;
-  return fallback;
+  return {
+    progress: () => ({
+      tried,
+      total: CUSTOM_LEVEL_TOTAL_ATTEMPTS,
+      phase:
+        tried < CUSTOM_LEVEL_PRIMARY_ATTEMPTS
+          ? 'searching'
+          : tried < CUSTOM_LEVEL_TOTAL_ATTEMPTS
+            ? 'simplifying'
+            : 'fallback',
+    }),
+    step: () => {
+      if (isDone) return null;
+
+      if (tried < CUSTOM_LEVEL_PRIMARY_ATTEMPTS) {
+        const i = tried++;
+        const seed = hashLevelSeed(safeLevel + 77, salt * 131 + i + 1);
+        const candidate = buildRandomCandidate(safeLevel, seed, options);
+        if (candidate) {
+          const result = solveLevel(candidate, { maxDepth: maxSearchDepth, maxNodes: 5500 });
+          if (result.solvable && result.par >= 2) {
+            isDone = true;
+            return finalize(candidate, result.par, result.solution);
+          }
+          if (result.solvable && result.par > bestPar && result.par >= 1) {
+            bestFallback = finalize(candidate, result.par, result.solution);
+            bestPar = result.par;
+          }
+        }
+        if (tried === CUSTOM_LEVEL_PRIMARY_ATTEMPTS && bestFallback) {
+          isDone = true;
+          return bestFallback;
+        }
+        return null;
+      }
+
+      if (tried < CUSTOM_LEVEL_TOTAL_ATTEMPTS) {
+        const i = tried++ - CUSTOM_LEVEL_PRIMARY_ATTEMPTS;
+        const seed = hashLevelSeed(safeLevel + 193, salt * 97 + i + 1);
+        const candidate = buildRandomCandidate(safeLevel, seed, simplified);
+        if (candidate) {
+          const result = solveLevel(candidate, { maxDepth: 8, maxNodes: 6000 });
+          if (result.solvable && result.par >= 1) {
+            isDone = true;
+            return finalize(candidate, result.par, result.solution);
+          }
+        }
+        return null;
+      }
+
+      const fallback = generateLevel(safeLevel, salt + 1);
+      fallback.name = `Custom ${fallback.name}`;
+      isDone = true;
+      return fallback;
+    },
+  };
+}
+
+/**
+ * Generates a verified solvable custom level with live progress between layout attempts.
+ * Returns null if the caller aborts the search.
+ */
+export async function generateCustomLevelAsync(
+  options: CustomLevelOptions,
+  levelNumber = 1,
+  salt = 0,
+  onProgress?: (progress: CustomLevelGenerationProgress) => void,
+  signal?: AbortSignal
+): Promise<LevelDef | null> {
+  const search = createCustomLevelSearch(options, levelNumber, salt);
+  while (true) {
+    if (signal?.aborted) return null;
+    onProgress?.(search.progress());
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (signal?.aborted) return null;
+    const level = search.step();
+    if (level) return level;
+  }
+}
+
+export function generateCustomLevel(
+  options: CustomLevelOptions,
+  levelNumber = 1,
+  salt = 0
+): LevelDef {
+  const search = createCustomLevelSearch(options, levelNumber, salt);
+  while (true) {
+    const level = search.step();
+    if (level) return level;
+  }
 }

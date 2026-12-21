@@ -39,6 +39,7 @@ import {
   getWallEjectDir,
   isActionLegal,
   isGateClosed,
+  isPortalEndActive,
   isTrapDoorOpen,
   predictGargoyleNextDir,
   samePos,
@@ -1016,7 +1017,7 @@ export class CatchTheGargoyleScene {
     const turnstileChannels = new Map<number, GateChannel>();
     const ventChannels = new Map<number, GateChannel>();
     const chimeChannels = new Map<number, GateChannel>();
-    const portalChannels = new Map<number, Set<GateChannel>>();
+    const portalChannels = new Map<string, Set<GateChannel>>();
     for (const src of [...level.levers, ...level.plates]) {
       if (!src.triggers) continue;
       for (const link of src.triggers) {
@@ -1024,9 +1025,10 @@ export class CatchTheGargoyleScene {
         else if (link.type === 'fireVent') ventChannels.set(link.index, src.channel);
         else if (link.type === 'ringChime') chimeChannels.set(link.index, src.channel);
         else if (link.type === 'togglePortal') {
-          const channels = portalChannels.get(link.index) ?? new Set<GateChannel>();
+          const key = `${link.index}:${link.end}`;
+          const channels = portalChannels.get(key) ?? new Set<GateChannel>();
           channels.add(src.channel);
-          portalChannels.set(link.index, channels);
+          portalChannels.set(key, channels);
         }
       }
     }
@@ -1181,14 +1183,15 @@ export class CatchTheGargoyleScene {
     level.portals.forEach((p, pairIndex) => {
       const color = p.color ?? (pairIndex % 2 as GateChannel);
       const ringMat = this.mats.portalPairMat[color];
-      const lanternMats = [...(portalChannels.get(pairIndex) ?? [])].map(
-        (channel) => this.mats.channelMat[channel]
-      );
-      for (const end of [p.a, p.b]) {
+      for (const [endIndex, end] of [p.a, p.b].entries()) {
+        const endpoint = endIndex === 0 ? 'a' : 'b';
+        const lanternMats = [
+          ...(portalChannels.get(`${pairIndex}:${endpoint}`) ?? []),
+        ].map((channel) => this.mats.channelMat[channel]);
         const built = buildPortalArch(this.mats, ringMat, lanternMats);
         const wp = this.gridToWorld(S, end, 0);
         built.group.position.set(wp.x, 0, wp.z);
-        built.ring.visible = state.portalActive[pairIndex] ?? true;
+        built.ring.visible = isPortalEndActive(level, state, pairIndex, endpoint);
         this.boardRoot.add(built.group);
         this.portalRings.push(built.ring);
       }
@@ -2291,7 +2294,12 @@ export class CatchTheGargoyleScene {
       const S = this.level.size;
       const mechState = this.previewAfter ?? this.state;
       this.portalRings.forEach((ring, index) => {
-        ring.visible = mechState.portalActive[Math.floor(index / 2)] ?? true;
+        ring.visible = isPortalEndActive(
+          this.level!,
+          mechState,
+          Math.floor(index / 2),
+          index % 2 === 0 ? 'a' : 'b'
+        );
       });
 
       // Keep cracked slab visibility synced with previewed move
