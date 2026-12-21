@@ -115,6 +115,7 @@ export interface LevelDef {
   gargoyleStart: GridPos;
   secondGargoyle?: SecondaryGargoyleDef;
   trapDoors?: TrapDoorDef[];
+  initialLeverToggles?: [boolean, boolean];
   walls: SlidingWallDef[];
   turnstiles: TurnstileDef[];
   gates: GateDef[];

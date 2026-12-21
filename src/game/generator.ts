@@ -742,6 +742,10 @@ function buildCuratedCandidate(levelNumber: number, seed: number): LevelDef {
     solution: [],
     mechanicsSummary: [],
   };
+  def.initialLeverToggles = [
+    levers.some((lever) => lever.channel === 0) && rng() < 0.5,
+    levers.some((lever) => lever.channel === 1) && rng() < 0.5,
+  ];
   def.mechanicsSummary = summarizeMechanics(def);
   return def;
 }
@@ -1135,7 +1139,7 @@ function buildRandomCandidate(
     const gPos = takeFree((p) => manhattan(p, trap) <= 2 && !samePos(p, gargoyleStart));
     const lPos = takeFree((p) => manhattan(p, gargoyleStart) >= 2);
     if (gPos && lPos) {
-      gates.push({ id: `g${gates.length}`, pos: gPos, channel, initiallyClosed: rng() < 0.6 });
+      gates.push({ id: `g${gates.length}`, pos: gPos, channel, initiallyClosed: rng() < 0.5 });
       levers.push({ id: `l${levers.length}`, pos: lPos, channel });
 
       const wantPlate = custom ? rng() < 0.8 : levelNumber >= 5 && rng() < 0.7;
@@ -1147,7 +1151,7 @@ function buildRandomCandidate(
           if (pChannel === 1) {
             const g2 = takeFree((p) => manhattan(p, trap) <= 3);
             const l2 = takeFree();
-            if (g2) gates.push({ id: `g${gates.length}`, pos: g2, channel: 1, initiallyClosed: true });
+            if (g2) gates.push({ id: `g${gates.length}`, pos: g2, channel: 1, initiallyClosed: rng() < 0.5 });
             if (l2) levers.push({ id: `l${levers.length}`, pos: l2, channel: 1 });
           }
         }
@@ -1235,15 +1239,17 @@ function buildRandomCandidate(
     ];
     if (sources.length > 0 && targets.length > 0) {
       const maxLinksPerSource = Math.min(3, targets.length);
+      const unassignedTargets = shuffle(rng, targets);
       let anyLinked = false;
       for (const source of shuffle(rng, sources)) {
         if (rng() >= 0.62) continue;
-        const linkCount = randInt(rng, 1, maxLinksPerSource);
-        source.triggers = shuffle(rng, targets).slice(0, linkCount);
+        if (unassignedTargets.length === 0) break;
+        const linkCount = randInt(rng, 1, Math.min(maxLinksPerSource, unassignedTargets.length));
+        source.triggers = unassignedTargets.splice(0, linkCount);
         anyLinked = true;
       }
       if (!anyLinked) {
-        pick(rng, sources).triggers = [pick(rng, targets)];
+        pick(rng, sources).triggers = [unassignedTargets.shift() ?? pick(rng, targets)];
       }
     }
   }
@@ -1384,6 +1390,10 @@ function buildRandomCandidate(
     mechanicsSummary: [],
   };
   pruneImpossibleMechanisms(def);
+  def.initialLeverToggles = [
+    def.levers.some((lever) => lever.channel === 0) && rng() < 0.5,
+    def.levers.some((lever) => lever.channel === 1) && rng() < 0.5,
+  ];
   return def;
 }
 
@@ -1620,7 +1630,11 @@ export async function generateCustomLevelAsync(
   const search = createCustomLevelSearch(options, levelNumber, salt);
   while (true) {
     if (signal?.aborted) return null;
-    onProgress?.(search.progress());
+    const progress = search.progress();
+    onProgress?.({
+      ...progress,
+      tried: Math.min(progress.tried + 1, progress.total),
+    });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (signal?.aborted) return null;
     const level = search.step();

@@ -136,30 +136,15 @@ export function CustomLevelModal({
                   ? 'Testing simpler obstacle patterns to keep the puzzle fair.'
                   : 'Finishing a verified fallback layout.'}
             </p>
-            <div className="mt-7 w-full max-w-sm">
-              <div className="mb-2 flex justify-between text-xs font-semibold text-[#d7cdb9]">
-                <span>Layouts tested</span>
-                <span>
-                  {generationProgress.tried} / {generationProgress.total}
-                </span>
+            <div
+              className="mt-7 w-full max-w-sm rounded-lg border border-[#e6be72]/25 bg-[#e6be72]/[0.06] px-5 py-4"
+              aria-label={`${generationProgress.tried} layouts tried`}
+            >
+              <div className="font-display text-3xl font-bold tabular-nums text-[#f0c06c]">
+                {generationProgress.tried.toLocaleString()}
               </div>
-              <div
-                className="h-2 overflow-hidden rounded-full bg-[#2a2d32]"
-                role="progressbar"
-                aria-label="Layouts tested"
-                aria-valuemin={0}
-                aria-valuemax={generationProgress.total}
-                aria-valuenow={generationProgress.tried}
-              >
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#c38b3c] to-[#f0c06c] transition-[width] duration-300"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      (generationProgress.tried / generationProgress.total) * 100
-                    )}%`,
-                  }}
-                />
+              <div className="mt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#c7bda9]">
+                Layouts tried
               </div>
             </div>
           </div>

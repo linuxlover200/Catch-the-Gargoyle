@@ -9,6 +9,7 @@ import {
   getWallCells,
   isActionLegal,
   isGateClosed,
+  isPortalEndActive,
   listLegalActions,
   predictGargoyleNextDir,
   reflectWindDir,
@@ -144,6 +145,35 @@ test('portal pairs require both independently controlled ends to be active', () 
   assert.deepEqual(findPortalExit(level, s2, level.portals[0].a), level.portals[0].b);
   assert.deepEqual(findPortalExit(level, s2, level.portals[1].a), level.portals[1].b);
   assert.ok(s1.lastEvent.some((ev) => ev.kind === 'linkTrigger'));
+});
+
+test('a linked portal lever toggles its end independently of a same-channel pressure plate', () => {
+  const level = makeEmptyLevel(6);
+  level.initialLeverToggles = [true, false];
+  level.levers.push({
+    id: 'l0',
+    pos: { x: 0, z: 5 },
+    channel: 0,
+    triggers: [{ type: 'togglePortal', index: 0, end: 'a' }],
+  });
+  level.plates.push({ id: 'pl0', pos: { x: 0, z: 3 }, channel: 0 });
+  level.walls.push({
+    id: 'w0',
+    axis: 'x',
+    slots: [{ x: 0, z: 3 }],
+    initialSlot: 0,
+  });
+  level.portals.push({ id: 'p0', a: { x: 2, z: 3 }, b: { x: 4, z: 2 } });
+
+  const s0 = createInitialState(level);
+  assert.equal(s0.leverToggles[0], true);
+  assert.equal(s0.channelClosedOverride[0], false);
+  assert.equal(isPortalEndActive(level, s0, 0, 'a'), true);
+
+  const s1 = applyPlayerAction(level, s0, { type: 'toggleLever', index: 0 });
+  assert.ok(s1);
+  assert.equal(s1.channelClosedOverride[0], true);
+  assert.equal(isPortalEndActive(level, s1, 0, 'a'), false);
 });
 
 test('gargoyle direction prediction follows the actual turn after activating a linked portal end', () => {
@@ -528,7 +558,7 @@ test('async custom level generation reports tested layouts and can be cancelled'
     controller.signal
   );
   assert.equal(result, null);
-  assert.deepEqual(progress, [0]);
+  assert.deepEqual(progress, [1]);
 });
 
 test('spring launcher vaults gargoyle directly over a bush/hedge into the trap', () => {

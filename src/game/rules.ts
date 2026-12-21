@@ -214,7 +214,10 @@ export function createInitialState(level: LevelDef): DynamicState {
     extraGargoyles,
     wallSlots: level.walls.map((w) => w.initialSlot),
     turnstileDirs: level.turnstiles.map((t) => t.initialDir),
-    leverToggles: [false, false],
+    leverToggles: [
+      level.initialLeverToggles?.[0] ?? false,
+      level.initialLeverToggles?.[1] ?? false,
+    ],
     channelClosedOverride: [false, false],
     crackedBroken: new Array(level.size * level.size).fill(false),
     moves: 0,
@@ -270,29 +273,30 @@ export function cloneState(s: DynamicState): DynamicState {
   };
 }
 
+function isPlatePressed(
+  level: LevelDef,
+  state: DynamicState,
+  plate: LevelDef['plates'][number]
+): boolean {
+  const count = getGargoyleCount(state);
+  for (let gi = 0; gi < count; gi++) {
+    if (isGargoyleActive(state, gi) && samePos(getGargoylePos(state, gi), plate.pos)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < level.walls.length; i++) {
+    const cells = getWallCells(level.walls[i], state.wallSlots[i]);
+    if (cells.some((cell) => samePos(cell, plate.pos))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function computeChannelFlips(level: LevelDef, state: DynamicState): [boolean, boolean] {
   const flips: [boolean, boolean] = [state.leverToggles[0], state.leverToggles[1]];
-  const count = getGargoyleCount(state);
   for (const plate of level.plates) {
-    let pressed = false;
-    for (let gi = 0; gi < count; gi++) {
-      if (isGargoyleActive(state, gi) && samePos(getGargoylePos(state, gi), plate.pos)) {
-        pressed = true;
-        break;
-      }
-    }
-    if (!pressed) {
-      outer: for (let i = 0; i < level.walls.length; i++) {
-        const cells = getWallCells(level.walls[i], state.wallSlots[i]);
-        for (const c of cells) {
-          if (samePos(c, plate.pos)) {
-            pressed = true;
-            break outer;
-          }
-        }
-      }
-    }
-    if (pressed) {
+    if (isPlatePressed(level, state, plate)) {
       flips[plate.channel] = !flips[plate.channel];
     }
   }
@@ -460,15 +464,18 @@ export function isPortalEndActive(
   portalIndex: number,
   end: 'a' | 'b'
 ): boolean {
-  const controllers = [...level.levers, ...level.plates]
-    .filter((source) =>
-      source.triggers?.some(
-        (link) => link.type === 'togglePortal' && link.index === portalIndex && link.end === end
-      )
-    )
-    .map((source) => source.channel);
+  const isLinked = (source: { triggers?: MechanismLink[] }) =>
+    source.triggers?.some(
+      (link) => link.type === 'togglePortal' && link.index === portalIndex && link.end === end
+    ) ?? false;
+  const leverControllers = level.levers.filter(isLinked);
+  const plateControllers = level.plates.filter(isLinked);
 
-  return controllers.length === 0 || controllers.every((channel) => state.channelClosedOverride[channel]);
+  return (
+    (leverControllers.length === 0 && plateControllers.length === 0) ||
+    (leverControllers.every((lever) => state.leverToggles[lever.channel]) &&
+      plateControllers.every((plate) => isPlatePressed(level, state, plate)))
+  );
 }
 
 function advanceAlongDirection(
