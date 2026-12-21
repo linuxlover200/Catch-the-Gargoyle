@@ -25,6 +25,7 @@ import {
   carveStoneGeo,
   createStoneMaterials,
   dirToYaw,
+  type ChuteOpening,
   type DeflectorRig,
   type GargoyleRig,
   type SpringRig,
@@ -48,6 +49,7 @@ import {
   DIR_DELTAS,
   type Dir,
   type DynamicState,
+  type GargoyleArchetype,
   type GateChannel,
   type GridPos,
   type LevelDef,
@@ -666,8 +668,9 @@ export class CatchTheGargoyleScene {
   }
 
   public rotateBoardBy(quarterTurns: 1 | -1): void {
-    const current = this.targetAzimuth ?? this.controls.getAzimuthalAngle();
-    this.targetAzimuth = current + quarterTurns * (Math.PI / 2);
+    const base = this.targetAzimuth ?? this.controls.getAzimuthalAngle();
+    const raw = base + quarterTurns * (Math.PI / 2);
+    this.targetAzimuth = Math.atan2(Math.sin(raw), Math.cos(raw));
   }
 
   public setHintAction(action: PlayerAction | null): void {
@@ -805,8 +808,23 @@ export class CatchTheGargoyleScene {
       new THREE.Vector3(halfB, 0.85, halfB),
     ];
 
-    // 1. Stepped Courtyard Foundation & 4 Corner Braziers
-    const found = buildCourtyardFoundation(S, this.mats);
+    // 1. Stepped Courtyard Foundation & 4 Corner Braziers (leave parapet openings for drop chutes)
+    const chuteOpenings: ChuteOpening[] = [];
+    for (const w of level.walls) {
+      if (!w.ejectable) continue;
+      const eDir = getWallEjectDir(w);
+      const endIdx = (w.ejectEnd ?? 'end') === 'end' ? w.slots.length - 1 : 0;
+      const edgeWorld = this.wallSlotToWorld(S, w, endIdx, 0);
+      const span = w.span ?? 1;
+      const chuteHalfWidth = (0.72 + (span - 1)) / 2;
+      const merlonCapHalfWidth = 0.24;
+      chuteOpenings.push({
+        dir: eDir,
+        coord: eDir === 0 || eDir === 2 ? edgeWorld.x : edgeWorld.z,
+        halfSpan: chuteHalfWidth + merlonCapHalfWidth + 0.08,
+      });
+    }
+    const found = buildCourtyardFoundation(S, this.mats, chuteOpenings);
     this.brazierFlames = found.flames;
     this.boardRoot.add(found.group);
 
@@ -1245,57 +1263,91 @@ export class CatchTheGargoyleScene {
   private clearPreviewObjects(): void {
     this.previewBeacons = [];
     this.previewGhosts = [];
+    const disposedMats = new Set<THREE.Material>();
+    const disposedGeos = new Set<THREE.BufferGeometry>();
     while (this.previewGroup.children.length > 0) {
       const child = this.previewGroup.children[0];
       this.previewGroup.remove(child);
       child.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const mat = (obj as THREE.Mesh).material;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else if (mat) mat.dispose();
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        const mat = mesh.material;
+        const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+        for (const m of mats) {
+          if (m !== this.mats.shadowDisc && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
       });
     }
     this.previewGroup.visible = false;
   }
 
-  private buildGhostGargoyle(colorHex: number): THREE.Group {
-    const g = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({
+  private buildGhostGargoyle(archetype: GargoyleArchetype, colorHex: number): THREE.Group {
+    const rig = buildGargoyleRig(archetype, this.mats, this.textures);
+    rig.chevron.visible = false;
+
+    const ghostBodyMat = new THREE.MeshStandardMaterial({
       color: colorHex,
+      emissive: colorHex,
+      emissiveIntensity: 0.3,
+      roughness: 0.5,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.5,
       depthWrite: false,
     });
-    const edgeMat = new THREE.MeshBasicMaterial({
-      color: 0xfff3cf,
+    const ghostTrimMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(colorHex).multiplyScalar(0.82),
+      emissive: colorHex,
+      emissiveIntensity: 0.22,
+      roughness: 0.55,
+      metalness: 0.1,
       transparent: true,
-      opacity: 0.65,
-      wireframe: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const ghostEyeMat = new THREE.MeshStandardMaterial({
+      color: 0xfff5d1,
+      emissive: colorHex,
+      emissiveIntensity: 1.5,
+      roughness: 0.15,
+      transparent: true,
+      opacity: 0.85,
       depthWrite: false,
     });
 
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.52, 10), mat);
-    torso.position.y = 0.32;
-    g.add(torso);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), mat);
-    head.position.set(0, 0.68, 0.04);
-    g.add(head);
-
-    for (const side of [-1, 1] as const) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.05), mat);
-      wing.position.set(side * 0.25, 0.52, -0.06);
-      wing.rotation.z = side * -0.45;
-      wing.rotation.y = side * -0.25;
-      g.add(wing);
-
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 6), edgeMat);
-      horn.position.set(side * 0.09, 0.84, 0.0);
-      horn.rotation.z = side * -0.3;
-      g.add(horn);
+    const eyeSet = new Set<THREE.Object3D>(rig.eyes);
+    const toRemove: THREE.Object3D[] = [];
+    rig.group.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      if (mesh.material === this.mats.shadowDisc) {
+        toRemove.push(mesh);
+        return;
+      }
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      if (eyeSet.has(mesh)) {
+        mesh.material = ghostEyeMat;
+      } else if (mesh.parent === rig.wingL || mesh.parent === rig.wingR || mesh.parent === rig.tail) {
+        mesh.material = ghostTrimMat;
+      } else {
+        mesh.material = ghostBodyMat;
+      }
+      mesh.renderOrder = 2;
+    });
+    for (const rem of toRemove) {
+      rem.parent?.remove(rem);
+      (rem as THREE.Mesh).geometry.dispose();
     }
 
-    return g;
+    rig.dispose();
+    return rig.group;
   }
 
   public setMovePreview(
@@ -1474,7 +1526,9 @@ export class CatchTheGargoyleScene {
           this.previewGroup.add(wpDot);
         } else if (isLast && (moved || nowCaught || nowStuck || !samePos(steps[0].before.gargoyle, afterPos))) {
           const ghostColor = nowCaught ? 0xffbe4d : nowStuck ? 0xd4b242 : 0xffe6a6;
-          const ghost = this.buildGhostGargoyle(ghostColor);
+          const ghostArch: GargoyleArchetype =
+            gi === 0 ? level.archetype : (level.secondGargoyle?.archetype ?? level.archetype);
+          const ghost = this.buildGhostGargoyle(ghostArch, ghostColor);
           ghost.position.copy(wp);
           ghost.userData.baseY = destY;
           ghost.rotation.y = dirToYaw(afterFacing);
@@ -2150,16 +2204,22 @@ export class CatchTheGargoyleScene {
       this.camera.lookAt(0, 0.25, 0);
     } else if (this.targetAzimuth !== null) {
       const curAz = this.controls.getAzimuthalAngle();
+      const delta = Math.atan2(
+        Math.sin(this.targetAzimuth - curAz),
+        Math.cos(this.targetAzimuth - curAz)
+      );
+      const step = delta * (1 - Math.exp(-10 * dt));
+      const remaining = Math.abs(delta - step);
+      const finalAz = remaining < 0.008 ? this.targetAzimuth : curAz + step;
       const dist = this.camera.position.distanceTo(this.baseTarget);
       const polar = this.controls.getPolarAngle();
-      const nextAz = THREE.MathUtils.damp(curAz, this.targetAzimuth, 10, dt);
       const sinP = Math.sin(polar);
       this.camera.position.set(
-        this.baseTarget.x + Math.sin(nextAz) * dist * sinP,
+        this.baseTarget.x + Math.sin(finalAz) * dist * sinP,
         this.baseTarget.y + Math.cos(polar) * dist,
-        this.baseTarget.z + Math.cos(nextAz) * dist * sinP
+        this.baseTarget.z + Math.cos(finalAz) * dist * sinP
       );
-      if (Math.abs(nextAz - this.targetAzimuth) < 0.008) {
+      if (remaining < 0.008) {
         this.targetAzimuth = null;
       }
       this.controls.update();

@@ -1939,9 +1939,18 @@ export function buildDecoyPit(mats: StoneMaterialLibrary): THREE.Group {
   return group;
 }
 
+export interface ChuteOpening {
+  dir: Dir;
+  /** Coordinate along the rim edge (world X for north/south, world Z for east/west). */
+  coord: number;
+  /** Half-width of the chute cutout along the rim edge including clearance. */
+  halfSpan: number;
+}
+
 export function buildCourtyardFoundation(
   size: number,
-  mats: StoneMaterialLibrary
+  mats: StoneMaterialLibrary,
+  chuteOpenings: ChuteOpening[] = []
 ): { group: THREE.Group; flames: THREE.Mesh[] } {
   const group = new THREE.Group();
   const boardSpan = size + 0.86;
@@ -1976,30 +1985,39 @@ export function buildCourtyardFoundation(
   const parapetCapGeo = new RoundedBoxGeometry(0.48, 0.055, 0.18, 2, 0.015);
   const rimOff = boardSpan / 2 - 0.11;
   const merlonCount = Math.max(2, size - 1);
+  const isBlockedByChute = (dir: Dir, coord: number) =>
+    chuteOpenings.some((o) => o.dir === dir && Math.abs(coord - o.coord) < o.halfSpan);
+
   for (let i = 0; i < merlonCount; i++) {
     const u = merlonCount === 1 ? 0 : (i / (merlonCount - 1)) * 2 - 1;
     const pos = u * (boardSpan / 2 - 0.98);
-    // Leave subtle low battlements all around without blocking board readability or corner braziers
+    // Leave subtle low battlements all around without blocking drop chutes or corner braziers
     for (const side of [-1, 1]) {
-      const mx = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
-      mx.position.set(pos, 0.11, side * rimOff);
-      mx.castShadow = true;
-      mx.receiveShadow = true;
-      const mxc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
-      mxc.position.set(pos, 0.245, side * rimOff);
-      mxc.receiveShadow = true;
+      const zDir: Dir = side < 0 ? 0 : 2;
+      if (!isBlockedByChute(zDir, pos)) {
+        const mx = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
+        mx.position.set(pos, 0.11, side * rimOff);
+        mx.castShadow = true;
+        mx.receiveShadow = true;
+        const mxc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
+        mxc.position.set(pos, 0.245, side * rimOff);
+        mxc.receiveShadow = true;
+        group.add(mx, mxc);
+      }
 
-      const mz = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
-      mz.rotation.y = Math.PI / 2;
-      mz.position.set(side * rimOff, 0.11, pos);
-      mz.castShadow = true;
-      mz.receiveShadow = true;
-      const mzc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
-      mzc.rotation.y = Math.PI / 2;
-      mzc.position.set(side * rimOff, 0.245, pos);
-      mzc.receiveShadow = true;
-
-      group.add(mx, mxc, mz, mzc);
+      const xDir: Dir = side < 0 ? 3 : 1;
+      if (!isBlockedByChute(xDir, pos)) {
+        const mz = new THREE.Mesh(merlonGeo, mats.limestoneTrim);
+        mz.rotation.y = Math.PI / 2;
+        mz.position.set(side * rimOff, 0.11, pos);
+        mz.castShadow = true;
+        mz.receiveShadow = true;
+        const mzc = new THREE.Mesh(parapetCapGeo, mats.sandstone);
+        mzc.rotation.y = Math.PI / 2;
+        mzc.position.set(side * rimOff, 0.245, pos);
+        mzc.receiveShadow = true;
+        group.add(mz, mzc);
+      }
     }
   }
 

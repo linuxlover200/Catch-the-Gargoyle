@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#2c3340"/>
+      <stop offset="100%" stop-color="#141820"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe194"/>
+      <stop offset="55%" stop-color="#e6ae4c"/>
+      <stop offset="100%" stop-color="#a86d1f"/>
+    </linearGradient>
+    <linearGradient id="stone" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#60697a"/>
+      <stop offset="100%" stop-color="#2b303a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="url(#gold)" stroke-width="6" stroke-opacity="0.35"/>
+  <path d="M256 144 L208 228 L88 158 L128 272 L192 288 L224 348 L288 348 L320 288 L384 272 L424 158 L304 228 Z"
+        fill="url(#stone)" stroke="#d9c6a3" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M208 228 L128 272 M214 252 L176 286 M304 228 L384 272 M298 252 L336 286"
+        stroke="#8d96a6" stroke-width="5" stroke-linecap="round" stroke-opacity="0.55"/>
+  <path d="M224 198 Q206 146 184 128 Q216 154 236 188 Z" fill="#c9b694"/>
+  <path d="M288 198 Q306 146 328 128 Q296 154 276 188 Z" fill="#c9b694"/>
+  <path d="M256 168 L216 246 L256 324 L296 246 Z"
+        fill="#39404d" stroke="url(#gold)" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M226 242 L248 238 L244 254 L228 252 Z" fill="#ffcf66"/>
+  <path d="M286 242 L264 238 L268 254 L284 252 Z" fill="#ffcf66"/>
+  <rect x="192" y="368" width="128" height="14" rx="7" fill="url(#gold)" fill-opacity="0.9"/>
+  <rect x="216" y="394" width="80" height="10" rx="5" fill="#d9c6a3" fill-opacity="0.5"/>
+</svg>

@@ -8,7 +8,6 @@ import {
   Pause,
   RotateCcw,
   RotateCw,
-  Shuffle,
   SlidersHorizontal,
   Star,
   Volume2,
@@ -17,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { GARGOYLE_META, type DynamicState, type LevelDef } from '../game/types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HudOverlayProps {
   level: LevelDef;
@@ -40,7 +40,6 @@ interface HudOverlayProps {
   onRotateLeft: () => void;
   onRotateRight: () => void;
   onReset: () => void;
-  onNewBoard: () => void;
   onOpenCustom: () => void;
   onOpenGuide: () => void;
   onToggleMute: () => void;
@@ -69,7 +68,6 @@ export function HudOverlay({
   onRotateLeft,
   onRotateRight,
   onReset,
-  onNewBoard,
   onOpenCustom,
   onOpenGuide,
   onToggleMute,
@@ -185,6 +183,8 @@ export function HudOverlay({
 
         {/* Right: Compact Utility Square Icon Buttons */}
         <div className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+          <PWAInstallButton variant="compact" />
+
           <button
             type="button"
             tabIndex={-1}
@@ -420,21 +420,6 @@ export function HudOverlay({
           >
             <Lightbulb className="h-4 w-4 text-[#e6be72]" />
             <span>Hint</span>
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Generate new board"
-            title="New Board [N]"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onNewBoard();
-            }}
-            className="stone-button flex h-11 min-w-10 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-[#e6dfd1] whitespace-nowrap shrink-0 sm:min-w-11 sm:px-2.5"
-          >
-            <Shuffle className="h-4 w-4" />
-            <span className="hidden sm:inline">Shuffle</span>
           </button>
 
           <button

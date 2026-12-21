@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CustomLevelModal } from './components/CustomLevelModal';
 import { HudOverlay } from './components/HudOverlay';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { RulesIntroModal } from './components/RulesIntroModal';
 import { OutcomeModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -624,13 +625,6 @@ export default function App() {
           onRotateLeft={() => sceneRef.current?.rotateBoardBy(-1)}
           onRotateRight={() => sceneRef.current?.rotateBoardBy(1)}
           onReset={handleRestart}
-          onNewBoard={() => {
-            if (isCustomActive) {
-              loadCustomLevel(customOptions, salt + 1);
-            } else {
-              loadSpecificLevel(level.levelNumber, salt + 1, true);
-            }
-          }}
           onOpenCustom={() => setCustomOpen(true)}
           onOpenGuide={() => setGuideOpen(true)}
           onToggleMute={handleToggleMute}
@@ -724,6 +718,8 @@ export default function App() {
           onClose={() => setCustomOpen(false)}
         />
       )}
+
+      <OfflineIndicator />
     </main>
   );
 }

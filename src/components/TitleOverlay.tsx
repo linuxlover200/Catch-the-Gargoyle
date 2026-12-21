@@ -1,3 +1,5 @@
+import { PWAInstallButton } from './PWAInstallButton';
+
 interface TitleOverlayProps {
   highestLevel: number;
   bestScore: number;
@@ -100,6 +102,8 @@ export function TitleOverlay({
           >
             Custom
           </button>
+
+          <PWAInstallButton variant="default" />
         </div>
 
         <p
