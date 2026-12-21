@@ -134,8 +134,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Rune Gates & Levers',
     category: 'mechanism',
     accent: '#e6a84c',
-    summary: 'Color-coded floor rings link each lever directly to matching iron gates—amber links amber, teal links teal.',
-    tip: 'Match the ring colors around levers, plates, and gates to see what opens.',
+    summary: 'Levers and plates match the color of the things they activate—yellow triggers yellow, teal triggers teal.',
+    tip: 'Look for matching yellow or teal caps on gates, bells, vents, and turnstiles.',
   },
   pressurePlate: {
     id: 'pressurePlate',
@@ -158,8 +158,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Domino Chain',
     category: 'mechanism',
     accent: '#ffd06e',
-    summary: 'Matching bright floor rings link levers or pressure plates straight to a vent, chime, or turnstile so one move fires both.',
-    tip: 'Trigger the linked lever or park a wall on the plate for a chain combo.',
+    summary: 'Any lever or pressure plate automatically activates every gate, bell, wind vent, or turnstile that shares its color.',
+    tip: 'A teal lever toggles teal gates and rings teal bells—no floor lines needed.',
   },
   springLauncher: {
     id: 'springLauncher',

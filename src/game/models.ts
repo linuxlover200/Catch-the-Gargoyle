@@ -1462,7 +1462,8 @@ export function buildGothicCage(mats: StoneMaterialLibrary): THREE.Group {
 
 export function buildTurnstile(
   def: TurnstileDef,
-  mats: StoneMaterialLibrary
+  mats: StoneMaterialLibrary,
+  accentMat?: THREE.MeshStandardMaterial
 ): THREE.Group {
   const g = new THREE.Group();
 
@@ -1521,7 +1522,7 @@ export function buildTurnstile(
 
   const cap = new THREE.Mesh(
     new THREE.SphereGeometry(0.15, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.6),
-    mats.channelMat[0]
+    accentMat ?? mats.bronze
   );
   cap.position.y = 0.65;
   g.add(cap);
@@ -1699,7 +1700,12 @@ export function buildPlate(channel: GateChannel, mats: StoneMaterialLibrary): {
   return { group, pad };
 }
 
-export function buildWindVent(dir: Dir, mats: StoneMaterialLibrary): THREE.Group {
+export function buildWindVent(
+  dir: Dir,
+  mats: StoneMaterialLibrary,
+  accentMat?: THREE.MeshStandardMaterial
+): THREE.Group {
+  const ventAccent = accentMat ?? mats.windRune;
   const group = new THREE.Group();
   const head = new THREE.Group();
   head.rotation.y = dirToYaw(dir);
@@ -1742,7 +1748,7 @@ export function buildWindVent(dir: Dir, mats: StoneMaterialLibrary): THREE.Group
   head.add(nozzle);
 
   // Luminous glowing wind aperture disc inside trumpet nozzle
-  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.145, 22), mats.windRune);
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.145, 22), ventAccent);
   glow.position.set(0, 0.4, 0.37);
   head.add(glow);
 
@@ -1756,7 +1762,7 @@ export function buildWindVent(dir: Dir, mats: StoneMaterialLibrary): THREE.Group
   }
 
   // Smooth forward-pointing wind fin crest
-  const crest = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.24, 14), mats.windRune);
+  const crest = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.24, 14), ventAccent);
   crest.rotation.x = Math.PI / 2;
   crest.position.set(0, 0.69, 0.1);
   head.add(crest);
@@ -1764,10 +1770,14 @@ export function buildWindVent(dir: Dir, mats: StoneMaterialLibrary): THREE.Group
   return group;
 }
 
-export function buildChime(mats: StoneMaterialLibrary): {
+export function buildChime(
+  mats: StoneMaterialLibrary,
+  accentMat?: THREE.MeshStandardMaterial
+): {
   group: THREE.Group;
   bell: THREE.Group;
 } {
+  const bellMat = accentMat ?? mats.bronze;
   const group = new THREE.Group();
 
   // Chamfered twin pier plinths
@@ -1809,8 +1819,8 @@ export function buildChime(mats: StoneMaterialLibrary): {
   archMesh.receiveShadow = true;
   group.add(archMesh);
 
-  // Turned stone-bronze apex finial
-  const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 2), mats.bronze);
+  // Turned stone-bronze apex finial (matches linked lever/plate color!)
+  const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 2), bellMat);
   finial.scale.set(0.8, 1.35, 0.8);
   finial.position.set(0, 1.18, 0);
   group.add(finial);
@@ -1836,10 +1846,10 @@ export function buildChime(mats: StoneMaterialLibrary): {
     new THREE.Vector2(0.175, -0.42),
     new THREE.Vector2(0.12, -0.32),
   ];
-  const bellBody = new THREE.Mesh(new THREE.LatheGeometry(bellProfile, 40), mats.channelMat[0]);
+  const bellBody = new THREE.Mesh(new THREE.LatheGeometry(bellProfile, 40), bellMat);
   bellBody.castShadow = true;
 
-  const lipRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.018, 14, 40), mats.bronze);
+  const lipRing = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.018, 14, 40), accentMat ?? mats.bronze);
   lipRing.rotation.x = Math.PI / 2;
   lipRing.position.y = -0.41;
 

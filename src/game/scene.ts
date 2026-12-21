@@ -48,6 +48,7 @@ import {
   DIR_DELTAS,
   type Dir,
   type DynamicState,
+  type GateChannel,
   type GridPos,
   type LevelDef,
   type PlayerAction,
@@ -128,7 +129,6 @@ export class CatchTheGargoyleScene {
   private springLaunchAnim: number[] = [];
   private deflectorRigs: DeflectorRig[] = [];
   private deflectorAngles: number[] = [];
-  private tetherGroup: THREE.Group | null = null;
   private floorMeshes: THREE.Mesh[] = [];
   private wallMeshes: THREE.Group[] = [];
   private turnstileMeshes: THREE.Group[] = [];
@@ -656,14 +656,6 @@ export class CatchTheGargoyleScene {
     this.springLaunchAnim = [];
     this.deflectorRigs = [];
     this.deflectorAngles = [];
-    if (this.tetherGroup) {
-      this.tetherGroup.traverse((obj) => {
-        if ((obj as THREE.Line).geometry) (obj as THREE.Line).geometry.dispose();
-        const mat = (obj as THREE.Line).material;
-        if (mat && !Array.isArray(mat)) mat.dispose();
-      });
-      this.tetherGroup = null;
-    }
     this.turnstileMeshes = [];
     this.turnstileAngles = [];
     this.gateBlades = [];
@@ -889,9 +881,23 @@ export class CatchTheGargoyleScene {
       });
     });
 
+    // Compute direct color channels for any mechanism triggered by a lever or pressure plate
+    const turnstileChannels = new Map<number, GateChannel>();
+    const ventChannels = new Map<number, GateChannel>();
+    const chimeChannels = new Map<number, GateChannel>();
+    for (const src of [...level.levers, ...level.plates]) {
+      if (!src.triggers) continue;
+      for (const link of src.triggers) {
+        if (link.type === 'rotateTurnstile') turnstileChannels.set(link.index, src.channel);
+        else if (link.type === 'fireVent') ventChannels.set(link.index, src.channel);
+        else if (link.type === 'ringChime') chimeChannels.set(link.index, src.channel);
+      }
+    }
+
     // 4. Turnstiles
     level.turnstiles.forEach((t, idx) => {
-      const tg = buildTurnstile(t, this.mats);
+      const ch = turnstileChannels.get(idx);
+      const tg = buildTurnstile(t, this.mats, ch !== undefined ? this.mats.channelMat[ch] : undefined);
       const wp = this.gridToWorld(S, t.pos, 0);
       tg.position.set(wp.x, 0, wp.z);
       const angle = -state.turnstileDirs[idx] * (Math.PI / 2);
@@ -943,8 +949,8 @@ export class CatchTheGargoyleScene {
         mesh: proxy,
         label:
           l.channel === 0
-            ? 'Amber Lever · Toggle amber diamond gates'
-            : 'Verdigris Lever · Toggle circle gates',
+            ? 'Yellow Lever · Activates matching yellow pieces'
+            : 'Teal Lever · Activates matching teal pieces',
         worldCenter: () => built.group.position.clone().setY(0.05),
         getAction: () => ({ type: 'toggleLever', index: idx }),
       });
@@ -961,7 +967,8 @@ export class CatchTheGargoyleScene {
 
     // 8. Wind Vents (+ subtle floor gust direction strips!)
     level.vents.forEach((v, idx) => {
-      const vg = buildWindVent(v.dir, this.mats);
+      const vCh = ventChannels.get(idx);
+      const vg = buildWindVent(v.dir, this.mats, vCh !== undefined ? this.mats.channelMat[vCh] : undefined);
       const wp = this.gridToWorld(S, v.pos, 0);
       vg.position.set(wp.x, 0, wp.z);
       this.boardRoot.add(vg);
@@ -1028,7 +1035,8 @@ export class CatchTheGargoyleScene {
 
     // 9. Echo Chime Bells
     level.chimes.forEach((c, idx) => {
-      const built = buildChime(this.mats);
+      const cCh = chimeChannels.get(idx);
+      const built = buildChime(this.mats, cCh !== undefined ? this.mats.channelMat[cCh] : undefined);
       const wp = this.gridToWorld(S, c.pos, 0);
       built.group.position.set(wp.x, 0, wp.z);
       this.boardRoot.add(built.group);
@@ -1097,75 +1105,6 @@ export class CatchTheGargoyleScene {
           this.boardRoot.add(ring);
         }
       });
-    }
-
-    // 10d. Color-coded link badges on linked levers/plates and their targets (replaces cluttering tether lines)
-    const tethers = new THREE.Group();
-    const channelHex: [number, number] = [0xe6a84c, 0x56b9a0];
-    const dominoPalette = [0xf472b6, 0x60a5fa, 0xa78bfa, 0xfb923c, 0x34d399, 0xfacc15];
-    const addLinkBadge = (pos: GridPos, colorHex: number, radius: number, y: number) => {
-      const world = this.gridToWorld(S, pos, y);
-      const geo = new THREE.RingGeometry(radius * 0.72, radius, 28);
-      geo.rotateX(-Math.PI / 2);
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.9,
-        side: THREE.DoubleSide,
-      });
-      const ring = new THREE.Mesh(geo, mat);
-      ring.position.set(world.x, y, world.z);
-      tethers.add(ring);
-    };
-    let dominoColorIdx = 0;
-    const markDominoPair = (from: GridPos, to: GridPos) => {
-      const color = dominoPalette[dominoColorIdx % dominoPalette.length];
-      dominoColorIdx++;
-      addLinkBadge(from, color, 0.34, 0.032);
-      addLinkBadge(to, color, 0.42, 0.032);
-    };
-    for (const lv of level.levers) {
-      const chColor = channelHex[lv.channel];
-      const hasLinkedGate = level.gates.some((gt) => gt.channel === lv.channel);
-      if (hasLinkedGate) {
-        addLinkBadge(lv.pos, chColor, 0.42, 0.024);
-      }
-      if (lv.triggers) {
-        for (const link of lv.triggers) {
-          const target =
-            link.type === 'fireVent'
-              ? level.vents[link.index]?.pos
-              : link.type === 'ringChime'
-                ? level.chimes[link.index]?.pos
-                : level.turnstiles[link.index]?.pos;
-          if (target) markDominoPair(lv.pos, target);
-        }
-      }
-    }
-    for (const pl of level.plates) {
-      const chColor = channelHex[pl.channel];
-      const hasLinkedGate = level.gates.some((gt) => gt.channel === pl.channel);
-      if (hasLinkedGate) {
-        addLinkBadge(pl.pos, chColor, 0.44, 0.024);
-      }
-      if (pl.triggers) {
-        for (const link of pl.triggers) {
-          const target =
-            link.type === 'fireVent'
-              ? level.vents[link.index]?.pos
-              : link.type === 'ringChime'
-                ? level.chimes[link.index]?.pos
-                : level.turnstiles[link.index]?.pos;
-          if (target) markDominoPair(pl.pos, target);
-        }
-      }
-    }
-    for (const gt of level.gates) {
-      addLinkBadge(gt.pos, channelHex[gt.channel], 0.44, 0.024);
-    }
-    if (tethers.children.length > 0) {
-      this.tetherGroup = tethers;
-      this.boardRoot.add(tethers);
     }
 
     // 11. Sculpted Stone Gargoyle Hero (plus optional second gargoyle!)
@@ -2295,14 +2234,6 @@ export class CatchTheGargoyleScene {
     (this.emberPoints?.material as THREE.Material | undefined)?.dispose();
     this.mistPoints?.geometry.dispose();
     (this.mistPoints?.material as THREE.Material | undefined)?.dispose();
-    if (this.tetherGroup) {
-      this.tetherGroup.traverse((obj) => {
-        if ((obj as THREE.Line).geometry) (obj as THREE.Line).geometry.dispose();
-        const mat = (obj as THREE.Line).material;
-        if (mat && !Array.isArray(mat)) mat.dispose();
-      });
-      this.tetherGroup = null;
-    }
     this.mats.dispose();
     this.textures.dispose();
     this.audio.dispose();
