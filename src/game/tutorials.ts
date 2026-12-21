@@ -158,8 +158,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Domino Chain',
     category: 'mechanism',
     accent: '#ffd06e',
-    summary: 'Levers and pressure plates activate linked gates, bells, wind vents, turnstiles, and portal pairs.',
-    tip: 'A lever can trigger several portal pairs at once as part of its domino chain.',
+    summary: 'Levers and pressure plates activate linked gates, bells, wind vents, turnstiles, and portal pairs. Portal rings glow only while active.',
+    tip: 'One device can toggle several pairs; portal lantern colors show the linked lever or plate channel.',
   },
   springLauncher: {
     id: 'springLauncher',
@@ -190,8 +190,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Portal Arches',
     category: 'mechanism',
     accent: '#6ba7e8',
-    summary: 'Stepping through one glowing stone arch teleports the gargoyle instantly out of its paired twin arch.',
-    tip: 'Blast or lure a gargoyle into an arch that exits straight at the trap.',
+    summary: 'When active, stepping through one glowing stone arch teleports the gargoyle instantly out of its paired twin arch. Matching ring colors identify each pair, and rings go dark when switched off.',
+    tip: 'Portal lantern colors show the linked lever or plate channel; a single device can switch several pairs.',
   },
   wetMoss: {
     id: 'wetMoss',

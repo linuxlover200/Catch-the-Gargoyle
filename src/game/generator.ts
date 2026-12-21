@@ -1200,10 +1200,12 @@ function buildRandomCandidate(
   // 12. Paired Portal Arches
   const wantPortals = custom ? custom.includePortals : levelNumber >= 7 && rng() < 0.7;
   if (wantPortals) {
-    const pa = takeFree((p) => manhattan(p, trap) <= 2);
-    const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 3);
-    if (pa && pb) {
-      portals.push({ id: 'p0', a: pa, b: pb, color: 0 });
+    const pairCount = rng() < 0.4 ? 2 : 1;
+    for (let i = 0; i < pairCount; i++) {
+      const pa = takeFree((p) => (i === 0 ? manhattan(p, trap) <= 2 : manhattan(p, trap) >= 2));
+      const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 3);
+      if (!pa || !pb) break;
+      portals.push({ id: `p${i}`, a: pa, b: pb, color: (i % 2) as GateChannel });
     }
   }
 
@@ -1224,27 +1226,31 @@ function buildRandomCandidate(
 
   // 14. Chained Domino links on plates/levers
   const wantDomino = custom ? custom.includeDominoes : levelNumber >= 6 && rng() < 0.7;
-  if (wantDomino && levers.length > 0 && portals.length > 0) {
-    const pa = takeFree((p) => manhattan(p, trap) >= 2);
-    const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 2);
-    if (pa && pb) portals.push({ id: `p${portals.length}`, a: pa, b: pb, color: 1 });
-  }
   if (wantDomino) {
-    if (vents.length > 0 && plates.length > 0) {
-      plates[0].triggers = [{ type: 'fireVent', index: 0 }];
-    } else if (chimes.length > 0 && levers.length > 0) {
-      levers[0].triggers = [{ type: 'ringChime', index: 0 }];
-    } else if (vents.length > 0 && levers.length > 0) {
-      levers[0].triggers = [{ type: 'fireVent', index: 0 }];
-    } else if (turnstiles.length > 0 && levers.length > 0) {
-      levers[0].triggers = [{ type: 'rotateTurnstile', index: 0 }];
-    }
-    if (levers.length > 0 && portals.length > 0) {
-      for (const portal of portals) portal.initiallyActive = false;
-      levers[0].triggers = [
-        ...(levers[0].triggers ?? []),
-        ...portals.map((_, index) => ({ type: 'togglePortal' as const, index })),
-      ];
+    const sources = [...levers, ...plates];
+    const targets: DominoLink[] = [
+      ...vents.map((_, index) => ({ type: 'fireVent' as const, index })),
+      ...chimes.map((_, index) => ({ type: 'ringChime' as const, index })),
+      ...turnstiles.map((_, index) => ({ type: 'rotateTurnstile' as const, index })),
+      ...portals.map((_, index) => ({ type: 'togglePortal' as const, index })),
+    ];
+    if (sources.length > 0 && targets.length > 0) {
+      const maxLinksPerSource = Math.min(3, targets.length);
+      let anyLinked = false;
+      for (const source of shuffle(rng, sources)) {
+        if (rng() >= 0.62) continue;
+        const linkCount = randInt(rng, 1, maxLinksPerSource);
+        source.triggers = shuffle(rng, targets).slice(0, linkCount);
+        anyLinked = true;
+      }
+      if (!anyLinked) {
+        pick(rng, sources).triggers = [pick(rng, targets)];
+      }
+      for (const source of sources) {
+        for (const link of source.triggers ?? []) {
+          if (link.type === 'togglePortal') portals[link.index].initiallyActive = false;
+        }
+      }
     }
   }
 

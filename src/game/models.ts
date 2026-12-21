@@ -27,6 +27,7 @@ export interface StoneMaterialLibrary {
   channelMat: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
   windRune: THREE.MeshStandardMaterial;
   portalRune: THREE.MeshStandardMaterial;
+  portalPairMat: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial];
   hedge: THREE.MeshStandardMaterial;
   hedgeDark: THREE.MeshStandardMaterial;
   hedgeSoil: THREE.MeshStandardMaterial;
@@ -222,6 +223,17 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
     metalness: 0.5,
   });
 
+  const portalPairMat: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] = [
+    portalRune,
+    new THREE.MeshStandardMaterial({
+      color: 0xb395ef,
+      emissive: 0x6949b8,
+      emissiveIntensity: 1.15,
+      roughness: 0.2,
+      metalness: 0.5,
+    }),
+  ];
+
   const hedge = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: tex.hedgeMap,
@@ -287,6 +299,7 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
     channelMat: [ch0, ch1],
     windRune,
     portalRune,
+    portalPairMat,
     hedge,
     hedgeDark,
     hedgeSoil,
@@ -312,6 +325,7 @@ export function createStoneMaterials(tex: StoneTextureSet): StoneMaterialLibrary
       ch1.dispose();
       windRune.dispose();
       portalRune.dispose();
+      portalPairMat[1].dispose();
       hedge.dispose();
       hedgeDark.dispose();
       hedgeSoil.dispose();
@@ -1864,7 +1878,8 @@ export function buildChime(
 
 export function buildPortalArch(
   mats: StoneMaterialLibrary,
-  accentMat: THREE.Material = mats.portalRune
+  ringMat: THREE.Material = mats.portalRune,
+  lanternMats: readonly THREE.Material[] = []
 ): {
   group: THREE.Group;
   ring: THREE.Mesh;
@@ -1884,21 +1899,24 @@ export function buildPortalArch(
   const obGeo = new THREE.CylinderGeometry(0.065, 0.1, 0.72, 8);
   const colGeo = new THREE.TorusGeometry(0.095, 0.02, 8, 16);
   const capGeo = new THREE.OctahedronGeometry(0.085, 0);
-  for (const [ox, oz] of [[-0.36, -0.36], [0.36, 0.36]]) {
+  for (const [i, [ox, oz]] of [[-0.36, -0.36], [0.36, 0.36]].entries()) {
     const ob = new THREE.Mesh(obGeo, mats.basalt);
     ob.position.set(ox, 0.4, oz);
     ob.castShadow = true;
     const col = new THREE.Mesh(colGeo, mats.bronze);
     col.rotation.x = Math.PI / 2;
     col.position.set(ox, 0.68, oz);
-    const cap = new THREE.Mesh(capGeo, accentMat);
+    const cap = new THREE.Mesh(
+      capGeo,
+      lanternMats[i] ?? lanternMats[0] ?? mats.portalRune
+    );
     cap.scale.set(0.85, 1.4, 0.85);
     cap.position.set(ox, 0.88, oz);
     group.add(ob, col, cap);
   }
 
   // Smooth spinning glowing portal torus ring
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.036, 14, 36), accentMat);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.036, 14, 36), ringMat);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 0.1;
   group.add(ring);

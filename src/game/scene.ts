@@ -1016,12 +1016,18 @@ export class CatchTheGargoyleScene {
     const turnstileChannels = new Map<number, GateChannel>();
     const ventChannels = new Map<number, GateChannel>();
     const chimeChannels = new Map<number, GateChannel>();
+    const portalChannels = new Map<number, Set<GateChannel>>();
     for (const src of [...level.levers, ...level.plates]) {
       if (!src.triggers) continue;
       for (const link of src.triggers) {
         if (link.type === 'rotateTurnstile') turnstileChannels.set(link.index, src.channel);
         else if (link.type === 'fireVent') ventChannels.set(link.index, src.channel);
         else if (link.type === 'ringChime') chimeChannels.set(link.index, src.channel);
+        else if (link.type === 'togglePortal') {
+          const channels = portalChannels.get(link.index) ?? new Set<GateChannel>();
+          channels.add(src.channel);
+          portalChannels.set(link.index, channels);
+        }
       }
     }
 
@@ -1174,8 +1180,12 @@ export class CatchTheGargoyleScene {
     // 10. Portal Arch Pairs
     level.portals.forEach((p, pairIndex) => {
       const color = p.color ?? (pairIndex % 2 as GateChannel);
+      const ringMat = this.mats.portalPairMat[color];
+      const lanternMats = [...(portalChannels.get(pairIndex) ?? [])].map(
+        (channel) => this.mats.channelMat[channel]
+      );
       for (const end of [p.a, p.b]) {
-        const built = buildPortalArch(this.mats, this.mats.channelMat[color]);
+        const built = buildPortalArch(this.mats, ringMat, lanternMats);
         const wp = this.gridToWorld(S, end, 0);
         built.group.position.set(wp.x, 0, wp.z);
         built.ring.visible = state.portalActive[pairIndex] ?? true;
