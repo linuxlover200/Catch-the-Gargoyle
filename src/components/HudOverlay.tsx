@@ -1,5 +1,7 @@
 import {
+  Check,
   Clock,
+  Eye,
   Flame,
   HelpCircle,
   Lightbulb,
@@ -13,6 +15,7 @@ import {
   Volume2,
   VolumeX,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { GARGOYLE_META, type DynamicState, type LevelDef } from '../game/types';
 
@@ -25,9 +28,16 @@ interface HudOverlayProps {
   muted: boolean;
   canUndo: boolean;
   hoverHint: string | null;
+  previewMode: boolean;
+  previewActive: boolean;
+  previewSummary: string | null;
+  previewOutcome: 'playing' | 'won' | 'lost' | null;
   onUndo: () => void;
   onWait: () => void;
   onHint: () => void;
+  onTogglePreviewMode: () => void;
+  onConfirmPreview: () => void;
+  onCancelPreview: () => void;
   onRotateLeft: () => void;
   onRotateRight: () => void;
   onReset: () => void;
@@ -47,9 +57,16 @@ export function HudOverlay({
   muted,
   canUndo,
   hoverHint,
+  previewMode,
+  previewActive,
+  previewSummary,
+  previewOutcome,
   onUndo,
   onWait,
   onHint,
+  onTogglePreviewMode,
+  onConfirmPreview,
+  onCancelPreview,
   onRotateLeft,
   onRotateRight,
   onReset,
@@ -248,20 +265,73 @@ export function HudOverlay({
 
       {/* Bottom Unified Action Dock */}
       <div className="flex flex-col items-center gap-2">
-        {/* Contextual Mechanism Readout when hovering or on mobile */}
-        <div className="min-h-[24px] text-center">
-          {hoverHint ? (
-            <span className="rounded bg-[#181c22]/90 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#f0dca8]">
-              {hoverHint}
+        {previewActive ? (
+          <div
+            className="stone-panel pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-lg border border-[#e6be72]/45 px-3 py-2 shadow-xl sm:flex-nowrap sm:gap-3"
+            role="region"
+            aria-label="Preview move confirmation"
+          >
+            <span
+              className={`text-xs font-semibold tracking-wide sm:text-sm ${
+                previewOutcome === 'won'
+                  ? 'text-[#ffcf66]'
+                  : previewOutcome === 'lost'
+                    ? 'text-[#e8796b]'
+                    : 'text-[#efe8d8]'
+              }`}
+            >
+              {previewSummary ?? 'Previewing move'}
             </span>
-          ) : (
-            <span className="rounded bg-[#181c22]/80 px-2 py-0.5 text-[11px] text-[#c7c0b2] sm:hidden">
-              {totalGargoyles > 1 && level.secondGargoyle
-                ? `Twin: ${meta.label} + ${GARGOYLE_META[level.secondGargoyle.archetype].label}`
-                : `${meta.label} · ${meta.trait}`}
-            </span>
-          )}
-        </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Cancel previewed move"
+                title="Cancel [Esc]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onCancelPreview();
+                }}
+                className="stone-button flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md px-3 text-xs font-medium text-[#e6dfd1]"
+              >
+                <X className="h-3.5 w-3.5 text-[#d98476]" />
+                <span>Cancel</span>
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Accept previewed move"
+                title="Accept Move [Enter]"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onConfirmPreview();
+                }}
+                className="flex h-9 cursor-pointer items-center justify-center gap-1 rounded-md border border-[#f2c872]/60 bg-[#9b6f26] px-3.5 text-xs font-bold tracking-wide text-[#fff7e2] transition-colors hover:bg-[#b5832e]"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Accept</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="min-h-[24px] text-center">
+            {hoverHint ? (
+              <span className="rounded bg-[#181c22]/90 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#f0dca8]">
+                {hoverHint}
+              </span>
+            ) : previewMode ? (
+              <span className="rounded border border-[#e6be72]/35 bg-[#181c22]/90 px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#f0c06c]">
+                Preview mode on · Try any move free
+              </span>
+            ) : (
+              <span className="rounded bg-[#181c22]/80 px-2 py-0.5 text-[11px] text-[#c7c0b2] sm:hidden">
+                {totalGargoyles > 1 && level.secondGargoyle
+                  ? `Twin: ${meta.label} + ${GARGOYLE_META[level.secondGargoyle.archetype].label}`
+                  : `${meta.label} · ${meta.trait}`}
+              </span>
+            )}
+          </div>
+        )}
 
         <div
           className="stone-panel pointer-events-auto flex items-center gap-1 rounded-lg p-1 sm:gap-1.5 sm:p-1.5"
@@ -312,6 +382,26 @@ export function HudOverlay({
           >
             <Clock className="h-4 w-4" />
             <span>Wait</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={previewMode ? 'Disable move preview mode' : 'Enable move preview mode'}
+            aria-pressed={previewMode}
+            title="Preview Mode [V]"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTogglePreviewMode();
+            }}
+            className={`stone-button flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium whitespace-nowrap shrink-0 ${
+              previewMode
+                ? 'border-[#e6be72]/75 bg-[#5c4820]/90 text-[#ffe6a8]'
+                : 'text-[#e6dfd1]'
+            }`}
+          >
+            <Eye className={`h-4 w-4 ${previewMode ? 'text-[#ffd069]' : 'text-[#a8c4d9]'}`} />
+            <span>Preview</span>
           </button>
 
           <button

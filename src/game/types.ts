@@ -185,6 +185,7 @@ export type TurnEvent =
   | { kind: 'decoyBounce'; pos: GridPos }
   | { kind: 'springLaunch'; index: number; pos: GridPos; from: GridPos; to: GridPos; dir: Dir; gargoyleIdx?: number }
   | { kind: 'deflectorRotate'; index: number; pos: GridPos; orientation: 0 | 1 }
+  | { kind: 'mossSlide'; pos: GridPos; dir: Dir; gargoyleIdx?: number }
   | { kind: 'stickyHold'; pos: GridPos; gargoyleIdx?: number }
   | { kind: 'hedgeRustle'; pos: GridPos }
   | { kind: 'trapDoorToggle'; index: number; open: boolean }

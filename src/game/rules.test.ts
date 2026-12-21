@@ -15,6 +15,7 @@ import {
   generateLevel,
   getArchetypeForLevel,
   getBoardSizeForLevel,
+  pruneImpossibleMechanisms,
 } from './generator';
 import { solveLevel } from './solver';
 import type { LevelDef, TileKind } from './types';
@@ -509,4 +510,78 @@ test('sticky moss halts a skitter dash and holds the gargoyle for one turn', () 
   assert.ok(s2);
   assert.deepEqual(s2.gargoyle, { x: 2, z: 2 });
   assert.equal(s2.stunnedTurns, 0);
+});
+
+test('pruneImpossibleMechanisms removes vents shooting directly into bushes and unreachable deflectors', () => {
+  const level = makeEmptyLevel(6);
+  // Dead vent v0 shoots East from (0,2) directly into bush at (1,2)
+  level.tiles[2][1] = 'pillar';
+  level.tiles[2][3] = 'pillar';
+  level.vents.push({ id: 'v0', pos: { x: 0, z: 2 }, dir: 1, power: 3, range: 5 });
+  // Deflector df0 trapped between bushes at (1,2) and (3,2) can never be reached by any wind
+  level.deflectors = [{ id: 'df0', pos: { x: 2, z: 2 }, orientation: 0 }];
+  // Surviving vent v1 shoots North from (4,5) through open lane to deflector df1 at (4,2)
+  level.vents.push({ id: 'v1', pos: { x: 4, z: 5 }, dir: 0, power: 3, range: 5 });
+  level.deflectors.push({ id: 'df1', pos: { x: 4, z: 2 }, orientation: 0 });
+  // Plate triggers surviving vent v1 (index 1 -> should remap to 0!) and dead vent v0 (should be dropped)
+  level.plates.push({
+    id: 'pl0',
+    pos: { x: 2, z: 4 },
+    channel: 0,
+    triggers: [
+      { type: 'fireVent', index: 0 },
+      { type: 'fireVent', index: 1 },
+    ],
+  });
+  // Dead spring aiming out of bounds with no valid landing tile in 1..2
+  level.tiles[0][5] = 'floor';
+  level.tiles[0][4] = 'pillar';
+  level.springs = [{ id: 'sp0', pos: { x: 5, z: 0 }, dir: 1, distance: 2 }];
+
+  pruneImpossibleMechanisms(level);
+
+  assert.equal(level.vents.length, 1);
+  assert.equal(level.vents[0].id, 'v1');
+  assert.equal(level.deflectors?.length, 1);
+  assert.equal(level.deflectors?.[0].id, 'df1');
+  assert.deepEqual(level.plates[0].triggers, [{ type: 'fireVent', index: 0 }]);
+  assert.equal(level.springs, undefined);
+});
+
+test('mossSlide event is emitted when a gargoyle slides across wet moss', () => {
+  const level = makeEmptyLevel(6);
+  level.trap = { x: 1, z: 1 };
+  level.gargoyleStart = { x: 4, z: 1 };
+  level.tiles[1][3] = 'moss';
+  level.vents.push({ id: 'v0', pos: { x: 5, z: 1 }, dir: 3, power: 1, range: 4 });
+  const s0 = createInitialState(level);
+  const s1 = applyPlayerAction(level, s0, { type: 'fireVent', index: 0 });
+  assert.ok(s1);
+  assert.ok(s1.lastEvent.some((ev) => ev.kind === 'mossSlide' && ev.pos.x === 3 && ev.pos.z === 1));
+});
+
+test('generated levels 1..18 never spawn a vent shooting straight into a bush on tile 1', () => {
+  const deltas = [
+    { x: 0, z: -1 },
+    { x: 1, z: 0 },
+    { x: 0, z: 1 },
+    { x: -1, z: 0 },
+  ];
+  for (let lv = 1; lv <= 18; lv++) {
+    const level = generateLevel(lv, 0);
+    for (const v of level.vents) {
+      const d = deltas[v.dir];
+      const nx = v.pos.x + d.x;
+      const nz = v.pos.z + d.z;
+      assert.ok(
+        nx >= 0 && nz >= 0 && nx < level.size && nz < level.size,
+        `level ${lv} vent ${v.id} aims out of bounds`
+      );
+      assert.notEqual(
+        level.tiles[nz][nx],
+        'pillar',
+        `level ${lv} vent ${v.id} shoots straight into a bush at (${nx},${nz})`
+      );
+    }
+  }
 });

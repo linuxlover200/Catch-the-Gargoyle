@@ -68,6 +68,13 @@ export default function App() {
   const [introActive, setIntroActive] = useState(false);
   const [introStepIndex, setIntroStepIndex] = useState(0);
   const [mechanismQueue, setMechanismQueue] = useState<MechanismId[]>([]);
+  const [previewMode, setPreviewMode] = useState(false);
+  const [pendingPreview, setPendingPreview] = useState<{
+    action: PlayerAction;
+    before: DynamicState;
+    after: DynamicState;
+    summary: string;
+  } | null>(null);
 
   // Refs for stable callbacks inside the Three.js mount effect
   const phaseRef = useRef<GamePhase>(phase);
@@ -80,6 +87,8 @@ export default function App() {
   const guideOpenRef = useRef<boolean>(guideOpen);
   const customOptsRef = useRef<CustomLevelOptions>(customOptions);
   const isCustomRef = useRef<boolean>(isCustomActive);
+  const previewModeRef = useRef<boolean>(previewMode);
+  const pendingPreviewRef = useRef(pendingPreview);
 
   phaseRef.current = phase;
   levelRef.current = level;
@@ -91,6 +100,8 @@ export default function App() {
   guideOpenRef.current = guideOpen;
   customOptsRef.current = customOptions;
   isCustomRef.current = isCustomActive;
+  previewModeRef.current = previewMode;
+  pendingPreviewRef.current = pendingPreview;
 
   const markMechanismsSeen = useCallback((ids: MechanismId[]) => {
     if (ids.length === 0) return;
@@ -178,14 +189,25 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  const handlePlayerAction = useCallback((action: PlayerAction) => {
-    if (phaseRef.current !== 'playing') return;
-    const curLevel = levelRef.current;
-    const curState = stateRef.current;
-    const next = applyPlayerAction(curLevel, curState, action);
-    if (!next) return;
+  const describePreview = useCallback((before: DynamicState, after: DynamicState): string => {
+    if (after.status === 'won') {
+      return before.extraGargoyles?.length ? 'Catches all gargoyles!' : 'Catches gargoyle!';
+    }
+    if (after.lastEvent.some((ev) => ev.kind === 'caught')) return 'Catches a gargoyle!';
+    if (after.status === 'lost') return 'Runs out of moves';
+    if (after.lastEvent.some((ev) => ev.kind === 'decoyBounce')) return 'Bounces off decoy pit';
+    if (after.lastEvent.some((ev) => ev.kind === 'stickyHold')) return 'Held by sticky moss (1 turn)';
+    if (after.lastEvent.some((ev) => ev.kind === 'springLaunch')) return 'Vaulted by spring launcher';
+    if (after.lastEvent.some((ev) => ev.kind === 'mossSlide')) return 'Slides across wet moss';
+    if (after.lastEvent.some((ev) => ev.kind === 'gargoyleMove' && ev.teleported)) return 'Warps through portal';
+    if (after.lastEvent.some((ev) => ev.kind === 'windGust' && ev.hit)) return 'Blown by wind gust';
+    if (after.lastEvent.some((ev) => ev.kind === 'gargoyleMove')) return 'Previewing gargoyle path';
+    return 'Gargoyle stays put';
+  }, []);
 
-    setHistory((prev) => [...prev, curState]);
+  const commitTurnState = useCallback((curLevel: LevelDef, before: DynamicState, next: DynamicState) => {
+    setPendingPreview(null);
+    setHistory((prev) => [...prev, before]);
     setGameState(next);
     sceneRef.current?.syncState(next);
 
@@ -247,10 +269,56 @@ export default function App() {
     }
   }, [clearOutcomeTimer]);
 
+  const handlePlayerAction = useCallback((action: PlayerAction) => {
+    if (phaseRef.current !== 'playing') return;
+    const curLevel = levelRef.current;
+    // Always compute previews from the real pre-move state so experimenting is free!
+    const baseState = pendingPreviewRef.current ? pendingPreviewRef.current.before : stateRef.current;
+    const next = applyPlayerAction(curLevel, baseState, action);
+    if (!next) return;
+
+    if (previewModeRef.current) {
+      const preview = {
+        action,
+        before: baseState,
+        after: next,
+        summary: describePreview(baseState, next),
+      };
+      setPendingPreview(preview);
+      sceneRef.current?.setMovePreview({ before: baseState, after: next });
+      return;
+    }
+
+    commitTurnState(curLevel, stateRef.current, next);
+  }, [commitTurnState, describePreview]);
+
+  const handleConfirmPreview = useCallback(() => {
+    const pv = pendingPreviewRef.current;
+    if (!pv || phaseRef.current !== 'playing') return;
+    commitTurnState(levelRef.current, pv.before, pv.after);
+  }, [commitTurnState]);
+
+  const handleCancelPreview = useCallback(() => {
+    setPendingPreview(null);
+    sceneRef.current?.setMovePreview(null);
+  }, []);
+
+  const handleTogglePreviewMode = useCallback(() => {
+    setPreviewMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setPendingPreview(null);
+        sceneRef.current?.setMovePreview(null);
+      }
+      return next;
+    });
+  }, []);
+
   const loadSpecificLevel = useCallback((levelNumber: number, newSalt = 0, enterPlaying = true) => {
     clearOutcomeTimer();
     const generated = generateLevel(levelNumber, newSalt);
     const fresh = createInitialState(generated);
+    setPendingPreview(null);
     setIsCustomActive(false);
     setSalt(newSalt);
     setLevel(generated);
@@ -270,6 +338,7 @@ export default function App() {
     const levelNum = levelRef.current.levelNumber;
     const generated = generateCustomLevel(opts, levelNum, newSalt);
     const fresh = createInitialState(generated);
+    setPendingPreview(null);
     setCustomOptions(opts);
     setIsCustomActive(true);
     setCustomOpen(false);
@@ -287,6 +356,7 @@ export default function App() {
   const handleRestart = useCallback(() => {
     clearOutcomeTimer();
     const fresh = createInitialState(levelRef.current);
+    setPendingPreview(null);
     setGameState(fresh);
     setHistory([]);
     setHoverHint(null);
@@ -297,6 +367,10 @@ export default function App() {
 
   const handleUndo = useCallback(() => {
     if (phaseRef.current !== 'playing') return;
+    if (pendingPreviewRef.current) {
+      handleCancelPreview();
+      return;
+    }
     clearOutcomeTimer();
     const prevStack = historyRef.current;
     if (prevStack.length === 0) return;
@@ -304,7 +378,7 @@ export default function App() {
     setHistory(prevStack.slice(0, -1));
     setGameState(previous);
     sceneRef.current?.loadLevel(levelRef.current, previous);
-  }, [clearOutcomeTimer]);
+  }, [clearOutcomeTimer, handleCancelPreview]);
 
   const handleHint = useCallback(() => {
     if (phaseRef.current !== 'playing') return;
@@ -411,6 +485,10 @@ export default function App() {
 
       if (key === 'p' || e.key === 'Escape') {
         e.preventDefault();
+        if (e.key === 'Escape' && pendingPreviewRef.current && phaseRef.current === 'playing') {
+          handleCancelPreview();
+          return;
+        }
         setPhase((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
         return;
       }
@@ -421,6 +499,12 @@ export default function App() {
       }
 
       if (phaseRef.current !== 'playing') return;
+
+      if (pendingPreviewRef.current && e.key === 'Enter') {
+        e.preventDefault();
+        handleConfirmPreview();
+        return;
+      }
 
       if (stateRef.current.status !== 'playing' && (e.key === ' ' || e.key === 'Enter')) {
         e.preventDefault();
@@ -435,6 +519,9 @@ export default function App() {
       } else if (key === 'g') {
         e.preventDefault();
         setGuideOpen(true);
+      } else if (key === 'v') {
+        e.preventDefault();
+        handleTogglePreviewMode();
       } else if (key === 'q' || e.key === 'ArrowLeft') {
         e.preventDefault();
         sceneRef.current?.rotateBoardBy(-1);
@@ -461,7 +548,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearOutcomeTimer, handleHint, handlePlayerAction, handleRestart, handleToggleMute, handleUndo, loadCustomLevel, loadSpecificLevel, triggerTutorialsForLevel]);
+  }, [clearOutcomeTimer, handleCancelPreview, handleConfirmPreview, handleHint, handlePlayerAction, handleRestart, handleToggleMute, handleTogglePreviewMode, handleUndo, loadCustomLevel, loadSpecificLevel, triggerTutorialsForLevel]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#1e232c]">
@@ -511,11 +598,18 @@ export default function App() {
           totalStars={save.totalStars}
           streak={save.streak}
           muted={save.muted}
-          canUndo={history.length > 0}
+          canUndo={history.length > 0 || Boolean(pendingPreview)}
           hoverHint={gameState.status === 'playing' ? hoverHint : null}
+          previewMode={previewMode}
+          previewActive={Boolean(pendingPreview)}
+          previewSummary={pendingPreview?.summary ?? null}
+          previewOutcome={pendingPreview?.after.status ?? null}
           onUndo={handleUndo}
           onWait={() => handlePlayerAction({ type: 'wait' })}
           onHint={handleHint}
+          onTogglePreviewMode={handleTogglePreviewMode}
+          onConfirmPreview={handleConfirmPreview}
+          onCancelPreview={handleCancelPreview}
           onRotateLeft={() => sceneRef.current?.rotateBoardBy(-1)}
           onRotateRight={() => sceneRef.current?.rotateBoardBy(1)}
           onReset={handleRestart}

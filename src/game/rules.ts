@@ -563,6 +563,7 @@ function advanceAlongDirection(
 
     if (level.tiles[cur.z][cur.x] === 'moss') {
       maxSteps = Math.max(maxSteps, steps + 1);
+      events.push({ kind: 'mossSlide', pos: { ...cur }, dir, gargoyleIdx });
       continue;
     }
 

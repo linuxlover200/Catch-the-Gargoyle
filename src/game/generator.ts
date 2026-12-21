@@ -1,5 +1,5 @@
 import { createRng, hashLevelSeed, pick, randInt, shuffle, type Rng } from './rng';
-import { getTurnstileArmPositions, inBounds, manhattan, samePos } from './rules';
+import { getTurnstileArmPositions, inBounds, manhattan, reflectWindDir, samePos } from './rules';
 import { solutionUsesMechanism, solveLevel } from './solver';
 import {
   DIR_DELTAS,
@@ -157,6 +157,216 @@ function summarizeMechanics(level: LevelDef): string[] {
   if (hasCracked) out.push('Cracked Slabs');
   if (hasDecoy) out.push('Decoy Pit');
   return out;
+}
+
+function isStaticWindBlocker(
+  level: LevelDef,
+  x: number,
+  z: number,
+  vents: WindVentDef[] = level.vents
+): boolean {
+  if (!inBounds(level.size, x, z)) return true;
+  if (level.tiles[z][x] === 'pillar') return true;
+  if (level.levers.some((l) => l.pos.x === x && l.pos.z === z)) return true;
+  if (level.chimes.some((c) => c.pos.x === x && c.pos.z === z)) return true;
+  if (vents.some((v) => v.pos.x === x && v.pos.z === z)) return true;
+  return false;
+}
+
+function hasOpenStaticNeighbor(level: LevelDef, pos: GridPos): boolean {
+  if (!inBounds(level.size, pos.x, pos.z) || level.tiles[pos.z][pos.x] === 'pillar') return false;
+  for (const d of DIR_DELTAS) {
+    const nx = pos.x + d.x;
+    const nz = pos.z + d.z;
+    if (!isStaticWindBlocker(level, nx, nz)) return true;
+  }
+  return false;
+}
+
+/**
+ * Iteratively removes mechanisms that are permanently impossible to trigger or useless
+ * due to bushes/pillars/bounds (e.g., wind vents shooting straight into a bush on tile 1,
+ * wind deflectors hidden behind a bush where no gust can ever reach them, blocked springs,
+ * unreachable portals, or unlinked levers/plates/gates). Re-indexes domino links cleanly.
+ */
+export function pruneImpossibleMechanisms(level: LevelDef): void {
+  const originalVentCount = level.vents.length;
+  const ventSurvives = new Array<boolean>(originalVentCount).fill(true);
+
+  let vents = level.vents.map((v, origIdx) => ({ v, origIdx }));
+  let deflectors = (level.deflectors ?? []).slice();
+
+  // Fixed-point loop: prune dead vents & unreachable/dead-end deflectors
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const activeVents = vents.map((e) => e.v);
+    const deflectorAt = new Map<string, number>();
+    deflectors.forEach((df, i) => deflectorAt.set(`${df.pos.x},${df.pos.z}`, i));
+
+    // 1. Check each vent: can its gust clear step 1 and reach at least 1 non-blocked cell?
+    const nextVents: typeof vents = [];
+    for (const entry of vents) {
+      const { v } = entry;
+      const d = DIR_DELTAS[v.dir];
+      const nx = v.pos.x + d.x;
+      const nz = v.pos.z + d.z;
+      if (isStaticWindBlocker(level, nx, nz, activeVents)) {
+        ventSurvives[entry.origIdx] = false;
+        changed = true;
+        continue;
+      }
+      // If step 1 is a deflector, verify at least one orientation exits to a non-blocked cell
+      const dfIdx = deflectorAt.get(`${nx},${nz}`);
+      if (dfIdx !== undefined) {
+        const out0 = DIR_DELTAS[reflectWindDir(v.dir, 0)];
+        const out1 = DIR_DELTAS[reflectWindDir(v.dir, 1)];
+        const ok0 = !isStaticWindBlocker(level, nx + out0.x, nz + out0.z, activeVents);
+        const ok1 = !isStaticWindBlocker(level, nx + out1.x, nz + out1.z, activeVents);
+        if (!ok0 && !ok1) {
+          ventSurvives[entry.origIdx] = false;
+          changed = true;
+          continue;
+        }
+      }
+      nextVents.push(entry);
+    }
+    vents = nextVents;
+
+    // 2. Trace all rays from surviving vents (branching both deflector orientations)
+    const survivingVentsOnly = vents.map((e) => e.v);
+    const reachedDeflectorDirs = new Map<number, Set<Dir>>();
+    const visitedStates = new Set<string>();
+    const queue: Array<{ x: number; z: number; dir: Dir; remaining: number }> = [];
+
+    for (const v of survivingVentsOnly) {
+      const maxSteps = Math.max(v.range, deflectors.length > 0 ? v.range + 4 : v.range);
+      queue.push({ x: v.pos.x, z: v.pos.z, dir: v.dir, remaining: maxSteps });
+    }
+
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur.remaining <= 0) continue;
+      const d = DIR_DELTAS[cur.dir];
+      const nx = cur.x + d.x;
+      const nz = cur.z + d.z;
+      if (isStaticWindBlocker(level, nx, nz, survivingVentsOnly)) continue;
+
+      const stateKey = `${nx},${nz},${cur.dir}`;
+      if (visitedStates.has(stateKey)) continue;
+      visitedStates.add(stateKey);
+
+      const dfIdx = deflectorAt.get(`${nx},${nz}`);
+      if (dfIdx !== undefined) {
+        let dirSet = reachedDeflectorDirs.get(dfIdx);
+        if (!dirSet) {
+          dirSet = new Set<Dir>();
+          reachedDeflectorDirs.set(dfIdx, dirSet);
+        }
+        dirSet.add(cur.dir);
+        for (const orient of [0, 1] as const) {
+          const nextDir = reflectWindDir(cur.dir, orient);
+          queue.push({ x: nx, z: nz, dir: nextDir, remaining: cur.remaining - 1 });
+        }
+      } else {
+        queue.push({ x: nx, z: nz, dir: cur.dir, remaining: cur.remaining - 1 });
+      }
+    }
+
+    // Keep only deflectors reachable by a surviving vent ray AND able to deflect into open space
+    const nextDeflectors = deflectors.filter((df, idx) => {
+      const inDirs = reachedDeflectorDirs.get(idx);
+      if (!inDirs || inDirs.size === 0) return false;
+      for (const inDir of inDirs) {
+        for (const orient of [0, 1] as const) {
+          const od = DIR_DELTAS[reflectWindDir(inDir, orient)];
+          if (!isStaticWindBlocker(level, df.pos.x + od.x, df.pos.z + od.z, survivingVentsOnly)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+
+    if (nextDeflectors.length !== deflectors.length) {
+      deflectors = nextDeflectors;
+      changed = true;
+    }
+  }
+
+  // Remap vent indices for domino links
+  const ventIndexMap = new Map<number, number>();
+  vents.forEach((entry, newIdx) => ventIndexMap.set(entry.origIdx, newIdx));
+
+  level.vents = vents.map((e) => e.v);
+  level.deflectors = deflectors.length > 0 ? deflectors : undefined;
+
+  const remapLinks = (links: { type: 'fireVent' | 'ringChime' | 'rotateTurnstile'; index: number }[] | undefined) => {
+    if (!links) return undefined;
+    const mapped = links.flatMap((link) => {
+      if (link.type === 'fireVent') {
+        const nextIdx = ventIndexMap.get(link.index);
+        if (nextIdx === undefined) return [];
+        return [{ ...link, index: nextIdx }];
+      }
+      if (link.type === 'ringChime' && !level.chimes[link.index]) return [];
+      if (link.type === 'rotateTurnstile' && !level.turnstiles[link.index]) return [];
+      return [link];
+    });
+    return mapped.length > 0 ? mapped : undefined;
+  };
+
+  for (const l of level.levers) l.triggers = remapLinks(l.triggers);
+  for (const p of level.plates) p.triggers = remapLinks(p.triggers);
+
+  // 3. Prune springs with no reachable entry or no valid landing tile in 1..distance
+  if (level.springs) {
+    const nextSprings = level.springs.filter((sp) => {
+      if (!hasOpenStaticNeighbor(level, sp.pos)) return false;
+      const d = DIR_DELTAS[sp.dir];
+      for (let dist = Math.max(1, sp.distance); dist >= 1; dist--) {
+        const lx = sp.pos.x + d.x * dist;
+        const lz = sp.pos.z + d.z * dist;
+        const blockedByDeflector =
+          level.deflectors?.some((df) => df.pos.x === lx && df.pos.z === lz) ?? false;
+        if (!isStaticWindBlocker(level, lx, lz) && !blockedByDeflector) {
+          return true;
+        }
+      }
+      return false;
+    });
+    level.springs = nextSprings.length > 0 ? nextSprings : undefined;
+  }
+
+  // 4. Prune portals that are blocked on either end
+  if (level.portals.length > 0) {
+    level.portals = level.portals.filter(
+      (p) => hasOpenStaticNeighbor(level, p.a) && hasOpenStaticNeighbor(level, p.b)
+    );
+  }
+
+  // 5. Prune unreachable plates and dead levers/plates/gates
+  const hasDecoy = level.tiles.some((row) => row.includes('decoy'));
+  for (let pass = 0; pass < 2; pass++) {
+    level.plates = level.plates.filter((p) => {
+      if (!hasOpenStaticNeighbor(level, p.pos)) return false;
+      const hasGate = level.gates.some((g) => g.channel === p.channel);
+      const hasTrig = Boolean(p.triggers && p.triggers.length > 0);
+      return hasGate || hasTrig;
+    });
+    level.levers = level.levers.filter((l) => {
+      const hasGate = level.gates.some((g) => g.channel === l.channel);
+      const hasTrig = Boolean(l.triggers && l.triggers.length > 0);
+      return hasGate || hasTrig;
+    });
+    level.gates = level.gates.filter((g) => {
+      const hasLever = level.levers.some((l) => l.channel === g.channel);
+      const hasPlate = level.plates.some((p) => p.channel === g.channel);
+      return hasLever || hasPlate || (g.channel === 0 && hasDecoy);
+    });
+  }
+
+  level.mechanicsSummary = summarizeMechanics(level);
 }
 
 function createEmptyGrid(size: number): TileKind[][] {
@@ -860,19 +1070,30 @@ function buildRandomCandidate(
       }
     }
     if (vPos) {
-      vents.push({
-        id: `v${vents.length}`,
-        pos: vPos,
-        dir: vDir,
-        power: Math.min(3, 2 + (size >= 7 ? 1 : 0)),
-        range: size - 1,
-      });
+      const d = DIR_DELTAS[vDir];
+      const fx = vPos.x + d.x;
+      const fz = vPos.z + d.z;
+      if (inBounds(size, fx, fz) && tiles[fz][fx] !== 'pillar') {
+        vents.push({
+          id: `v${vents.length}`,
+          pos: vPos,
+          dir: vDir,
+          power: Math.min(3, 2 + (size >= 7 ? 1 : 0)),
+          range: size - 1,
+        });
+      }
     }
   }
 
   // Add a second perpendicular wind vent on harder/custom levels!
   if ((custom ? custom.includeVents && size >= 6 : levelNumber >= 6) && rng() < 0.65) {
-    const vPos2 = takeFree((p) => p.x === 0 || p.x === size - 1 || p.z === 0 || p.z === size - 1);
+    const vPos2 = takeFree((p) => {
+      if (!(p.x === 0 || p.x === size - 1 || p.z === 0 || p.z === size - 1)) return false;
+      const dir: Dir = p.x === 0 ? 1 : p.x === size - 1 ? 3 : p.z === 0 ? 2 : 0;
+      const nx = p.x + DIR_DELTAS[dir].x;
+      const nz = p.z + DIR_DELTAS[dir].z;
+      return inBounds(size, nx, nz) && tiles[nz][nx] !== 'pillar';
+    });
     if (vPos2) {
       const dir: Dir =
         vPos2.x === 0 ? 1 : vPos2.x === size - 1 ? 3 : vPos2.z === 0 ? 2 : 0;
@@ -1053,23 +1274,39 @@ function buildRandomCandidate(
     if (placedSpring) springs.push(placedSpring);
   }
 
-  // 14c. Rotating Wind Deflectors (mirror vanes placed cleanly along a vent line!)
+  // 14c. Rotating Wind Deflectors (mirror vanes placed cleanly along an unblocked vent ray!)
   const deflectors: DeflectorDef[] = [];
   const wantDeflectors = custom ? custom.includeDeflectors : levelNumber >= 4 && rng() < 0.75;
   if (wantDeflectors && vents.length > 0) {
     const v = vents[0];
     const d = DIR_DELTAS[v.dir];
-    for (let step = 2; step <= Math.min(v.range, size - 2); step++) {
+    for (let step = 1; step <= Math.min(v.range, size - 2); step++) {
       const tx = v.pos.x + d.x * step;
       const tz = v.pos.z + d.z * step;
       if (!inBounds(size, tx, tz)) break;
-      if (isOccupied(occupied, tx, tz) || tiles[tz][tx] !== 'floor') continue;
+      // Stop immediately at any bush/pillar or static vent/chime/lever so deflectors are never hidden behind cover!
+      if (
+        tiles[tz][tx] === 'pillar' ||
+        vents.some((ov) => ov.pos.x === tx && ov.pos.z === tz) ||
+        chimes.some((oc) => oc.pos.x === tx && oc.pos.z === tz) ||
+        levers.some((ol) => ol.pos.x === tx && ol.pos.z === tz)
+      ) {
+        break;
+      }
+      if (step < 2 || isOccupied(occupied, tx, tz) || tiles[tz][tx] !== 'floor') continue;
       if (samePos({ x: tx, z: tz }, trap) || samePos({ x: tx, z: tz }, gargoyleStart)) continue;
-      // Pick initial orientation that bounces wind generally toward the interior/trap
-      const altA: Dir = v.dir === 0 ? 1 : v.dir === 1 ? 0 : v.dir === 2 ? 3 : 2;
-      const altB: Dir = v.dir === 0 ? 3 : v.dir === 3 ? 0 : v.dir === 2 ? 1 : 2;
-      const dA = manhattan({ x: tx + DIR_DELTAS[altA].x, z: tz + DIR_DELTAS[altA].z }, trap);
-      const dB = manhattan({ x: tx + DIR_DELTAS[altB].x, z: tz + DIR_DELTAS[altB].z }, trap);
+      // Ensure at least one reflected direction opens into a non-pillar tile
+      const altA: Dir = reflectWindDir(v.dir, 0);
+      const altB: Dir = reflectWindDir(v.dir, 1);
+      const aOpen =
+        inBounds(size, tx + DIR_DELTAS[altA].x, tz + DIR_DELTAS[altA].z) &&
+        tiles[tz + DIR_DELTAS[altA].z][tx + DIR_DELTAS[altA].x] !== 'pillar';
+      const bOpen =
+        inBounds(size, tx + DIR_DELTAS[altB].x, tz + DIR_DELTAS[altB].z) &&
+        tiles[tz + DIR_DELTAS[altB].z][tx + DIR_DELTAS[altB].x] !== 'pillar';
+      if (!aOpen && !bOpen) continue;
+      const dA = aOpen ? manhattan({ x: tx + DIR_DELTAS[altA].x, z: tz + DIR_DELTAS[altA].z }, trap) : 999;
+      const dB = bOpen ? manhattan({ x: tx + DIR_DELTAS[altB].x, z: tz + DIR_DELTAS[altB].z }, trap) : 999;
       const initOrient: 0 | 1 = dA <= dB ? 0 : 1;
       deflectors.push({
         id: `df${deflectors.length}`,
@@ -1078,15 +1315,6 @@ function buildRandomCandidate(
       });
       markOccupied(occupied, tx, tz);
       break;
-    }
-  } else if (wantDeflectors && custom?.includeDeflectors) {
-    const dp = takeFree((p) => manhattan(p, trap) >= 2 && manhattan(p, gargoyleStart) >= 2);
-    if (dp) {
-      deflectors.push({
-        id: `df${deflectors.length}`,
-        pos: dp,
-        orientation: rng() < 0.5 ? 0 : 1,
-      });
     }
   }
 
@@ -1130,7 +1358,7 @@ function buildRandomCandidate(
     solution: [],
     mechanicsSummary: [],
   };
-  def.mechanicsSummary = summarizeMechanics(def);
+  pruneImpossibleMechanisms(def);
   return def;
 }
 

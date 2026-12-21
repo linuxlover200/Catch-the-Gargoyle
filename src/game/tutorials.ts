@@ -70,8 +70,8 @@ export const MECHANISM_GUIDES: Record<MechanismId, MechanismGuide> = {
     title: 'Wind Vent',
     category: 'core',
     accent: '#76b9d8',
-    summary: 'Blasts a straight gust across the glowing lane, shoving any gargoyle hit back toward the trap and stunning it for 1 turn.',
-    tip: 'Line the gargoyle up on the blue lane tiles first.',
+    summary: 'Blasts a straight gust from its nozzle, shoving any gargoyle in its path toward the trap and stunning it for 1 turn.',
+    tip: 'Line the gargoyle up directly in front of the brass nozzle first.',
   },
   echoChime: {
     id: 'echoChime',
