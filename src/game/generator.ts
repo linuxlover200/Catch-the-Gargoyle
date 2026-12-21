@@ -863,7 +863,11 @@ function buildRandomCandidate(
 ): LevelDef | null {
   const rng = createRng(seed);
   const size = custom ? custom.boardSize : getBoardSizeForLevel(levelNumber);
-  const archetype = custom ? custom.archetype : getArchetypeForLevel(levelNumber);
+  const archetype = custom
+    ? custom.archetype
+    : levelNumber <= 5
+      ? getArchetypeForLevel(levelNumber)
+      : pick<GargoyleArchetype>(rng, ['stalker', 'sentinel', 'skitter', 'echowing']);
   const tiles = createEmptyGrid(size);
   const occupied = new Set<string>();
 
@@ -914,7 +918,13 @@ function buildRandomCandidate(
         : custom.hedges === 'many'
           ? Math.min(Math.floor(size * size * 0.22), size + 4)
           : Math.min(4 + Math.floor(size / 2), Math.floor(size * size * 0.14))
-    : Math.min(4 + Math.floor(levelNumber / 3), Math.floor(size * size * 0.14));
+    : Math.max(
+        2,
+        Math.min(
+          Math.floor(size * size * 0.14),
+          4 + Math.floor(levelNumber / 3) + randInt(rng, -1, 1)
+        )
+      );
   const candidates = shuffle(
     rng,
     Array.from({ length: size * size }, (_, i) => ({ x: i % size, z: Math.floor(i / size) }))
@@ -976,7 +986,7 @@ function buildRandomCandidate(
         : randInt(rng, 1, 2)
     : levelNumber === 1
       ? 2
-      : Math.min(3, 1 + Math.floor((levelNumber + 1) / 3));
+      : Math.max(1, Math.min(3, 1 + Math.floor((levelNumber + 1) / 3) + randInt(rng, -1, 1)));
   for (let wi = 0; wi < wantWalls; wi++) {
     const axis: 'x' | 'z' = rng() < 0.5 ? 'x' : 'z';
     const wantWide = custom
@@ -1135,7 +1145,7 @@ function buildRandomCandidate(
   // 8. Retractable Gates + Levers + Pressure Plates
   const wantGates = custom ? custom.includeGates : levelNumber >= 3 && rng() < 0.75;
   if (wantGates) {
-    const channel: GateChannel = 0;
+    const channel = randInt(rng, 0, 1) as GateChannel;
     const gPos = takeFree((p) => manhattan(p, trap) <= 2 && !samePos(p, gargoyleStart));
     const lPos = takeFree((p) => manhattan(p, gargoyleStart) >= 2);
     if (gPos && lPos) {
@@ -1144,15 +1154,20 @@ function buildRandomCandidate(
 
       const wantPlate = custom ? rng() < 0.8 : levelNumber >= 5 && rng() < 0.7;
       if (wantPlate) {
-        const pChannel: GateChannel = (custom ? size >= 7 : levelNumber >= 7) && rng() < 0.5 ? 1 : 0;
+        const pChannel: GateChannel =
+          (custom ? size >= 7 : levelNumber >= 7) && rng() < 0.5
+            ? channel === 0
+              ? 1
+              : 0
+            : channel;
         const pPos = takeFree((p) => manhattan(p, gargoyleStart) <= 3);
         if (pPos) {
           plates.push({ id: `pl${plates.length}`, pos: pPos, channel: pChannel });
-          if (pChannel === 1) {
+          if (pChannel !== channel) {
             const g2 = takeFree((p) => manhattan(p, trap) <= 3);
             const l2 = takeFree();
-            if (g2) gates.push({ id: `g${gates.length}`, pos: g2, channel: 1, initiallyClosed: rng() < 0.5 });
-            if (l2) levers.push({ id: `l${levers.length}`, pos: l2, channel: 1 });
+            if (g2) gates.push({ id: `g${gates.length}`, pos: g2, channel: pChannel, initiallyClosed: rng() < 0.5 });
+            if (l2) levers.push({ id: `l${levers.length}`, pos: l2, channel: pChannel });
           }
         }
       }
@@ -1162,7 +1177,10 @@ function buildRandomCandidate(
   // 9. Wet Moss slide tiles
   const wantMoss = custom ? custom.includeMoss : levelNumber >= 4;
   if (wantMoss) {
-    const mossCount = custom ? Math.min(4, Math.max(2, Math.floor(size / 2))) : Math.min(4, 1 + Math.floor((levelNumber - 2) / 2));
+    const baseMossCount = Math.min(4, 1 + Math.floor((levelNumber - 2) / 2));
+    const mossCount = custom
+      ? Math.min(4, Math.max(2, Math.floor(size / 2)))
+      : randInt(rng, Math.max(1, baseMossCount - 1), Math.min(4, baseMossCount + 1));
     for (let i = 0; i < mossCount; i++) {
       const m = takeFree((p) => manhattan(p, trap) <= 3);
       if (m) tiles[m.z][m.x] = 'moss';
@@ -1172,9 +1190,10 @@ function buildRandomCandidate(
   // 9b. Sticky Briar Moss tiles (holds gargoyle stuck for 1 turn)
   const wantStickyMoss = custom ? custom.includeStickyMoss : levelNumber >= 3 && rng() < 0.78;
   if (wantStickyMoss) {
+    const baseStickyCount = Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
     const stickyCount = custom
       ? Math.min(3, Math.max(1, Math.floor(size / 3)))
-      : Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
+      : randInt(rng, 1, Math.min(3, baseStickyCount + 1));
     for (let i = 0; i < stickyCount; i++) {
       const sm = takeFree((p) => manhattan(p, trap) >= 1 && manhattan(p, trap) <= 4);
       if (sm) tiles[sm.z][sm.x] = 'stickyMoss';
@@ -1184,7 +1203,10 @@ function buildRandomCandidate(
   // 10. Cracked crumbling slabs
   const wantCracked = custom ? custom.includeCracked : levelNumber >= 3;
   if (wantCracked) {
-    const crackedCount = custom ? 2 : Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
+    const baseCrackedCount = Math.min(3, 1 + Math.floor((levelNumber - 2) / 3));
+    const crackedCount = custom
+      ? 2
+      : randInt(rng, Math.max(1, baseCrackedCount - 1), Math.min(3, baseCrackedCount + 1));
     for (let i = 0; i < crackedCount; i++) {
       const c = takeFree();
       if (c) tiles[c.z][c.x] = 'cracked';
@@ -1202,11 +1224,12 @@ function buildRandomCandidate(
   const wantPortals = custom ? custom.includePortals : levelNumber >= 7 && rng() < 0.7;
   if (wantPortals) {
     const pairCount = size >= 6 && rng() < 0.4 ? 2 : 1;
+    const colorOffset = randInt(rng, 0, 1);
     for (let i = 0; i < pairCount; i++) {
       const pa = takeFree((p) => (i === 0 ? manhattan(p, trap) <= 2 : manhattan(p, trap) >= 2));
       const pb = takeFree((p) => manhattan(p, pa ?? trap) >= 3);
       if (!pa || !pb) break;
-      portals.push({ id: `p${i}`, a: pa, b: pb, color: (i % 2) as GateChannel });
+      portals.push({ id: `p${i}`, a: pa, b: pb, color: ((i + colorOffset) % 2) as GateChannel });
     }
   }
 
@@ -1222,6 +1245,19 @@ function buildRandomCandidate(
         period: rng() < 0.55 ? 2 : 3,
         offset: randInt(rng, 0, 1),
       });
+      if (size >= 7 && rng() < 0.25) {
+        const secondPos = takeFree(
+          (p) => manhattan(p, trap) >= 2 && manhattan(p, gargoyleStart) >= 1 && manhattan(p, tdPos) >= 2
+        );
+        if (secondPos) {
+          trapDoors.push({
+            id: `td${trapDoors.length}`,
+            pos: secondPos,
+            period: rng() < 0.55 ? 2 : 3,
+            offset: randInt(rng, 0, 1),
+          });
+        }
+      }
     }
   }
 
@@ -1336,9 +1372,7 @@ function buildRandomCandidate(
         inBounds(size, tx + DIR_DELTAS[altB].x, tz + DIR_DELTAS[altB].z) &&
         tiles[tz + DIR_DELTAS[altB].z][tx + DIR_DELTAS[altB].x] !== 'pillar';
       if (!aOpen && !bOpen) continue;
-      const dA = aOpen ? manhattan({ x: tx + DIR_DELTAS[altA].x, z: tz + DIR_DELTAS[altA].z }, trap) : 999;
-      const dB = bOpen ? manhattan({ x: tx + DIR_DELTAS[altB].x, z: tz + DIR_DELTAS[altB].z }, trap) : 999;
-      const initOrient: 0 | 1 = dA <= dB ? 0 : 1;
+      const initOrient = randInt(rng, 0, 1) as 0 | 1;
       deflectors.push({
         id: `df${deflectors.length}`,
         pos: { x: tx, z: tz },
@@ -1351,7 +1385,7 @@ function buildRandomCandidate(
 
   // 15. Secondary Gargoyle
   let secondGargoyle: SecondaryGargoyleDef | undefined;
-  const wantTwin = custom ? custom.twinGargoyles : levelNumber >= 8 && size >= 7 && levelNumber % 2 === 0;
+  const wantTwin = custom ? custom.twinGargoyles : levelNumber >= 8 && size >= 7 && rng() < 0.5;
   if (wantTwin) {
     const sPos = takeFree((p) => manhattan(p, trap) >= 2 && manhattan(p, gargoyleStart) >= 2);
     if (sPos) {
