@@ -2226,10 +2226,10 @@ export function buildSpringLauncher(dir: Dir, mats: StoneMaterialLibrary): Sprin
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
     const ang = t * Math.PI * 2 * turns;
-    coilPts.push(new THREE.Vector3(Math.cos(ang) * 0.19, 0.08 + t * 0.15, Math.sin(ang) * 0.19));
+    coilPts.push(new THREE.Vector3(Math.cos(ang) * 0.19, 0.105 + t * 0.045, Math.sin(ang) * 0.19));
   }
   const coilCurve = new THREE.CatmullRomCurve3(coilPts);
-  const coil = new THREE.Mesh(new THREE.TubeGeometry(coilCurve, 44, 0.028, 8, false), mats.bronze);
+  const coil = new THREE.Mesh(new THREE.TubeGeometry(coilCurve, 44, 0.018, 8, false), mats.bronze);
   coil.castShadow = true;
   group.add(coil);
 
